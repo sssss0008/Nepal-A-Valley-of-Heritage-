@@ -2,16 +2,26 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { HimalayanAudio } from './audio';
 import {
+  BAGH_CHAL_POS,
   LANDMARKS,
+  MADAL_DRUM_POS,
   TOTAL_TARGETS,
+  getHeritageRank,
+  type ActiveMiniGame,
+  type CameraViewMode,
   type GameMode,
   type GameSnapshot,
   type TimeOfDay,
+  type WeatherType,
 } from './data';
 import { buildMaterialPalette, type MaterialPalette } from './models';
 import { ParticlePool } from './particles';
 import { buildPlayerRig, type PlayerRig } from './player';
 import {
+  ISLAND_RADIUS,
+  LAKE_CENTER,
+  LAKE_RADIUS,
+  LAKE_WATER_Y,
   VALLEY_PLAYABLE_RADIUS,
   getRegionName,
   getTerrainSurface,
@@ -20,7 +30,7 @@ import {
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { buildNepalWorld, type WorldRefs } from './world';
 
-const STORAGE_KEY = 'nepal_valley_heritage_save_v1';
+const STORAGE_KEY = 'nepal_valley_heritage_save_v2';
 
 interface SavedProgress {
   discoveredLandmarks: string[];
@@ -28,8 +38,12 @@ interface SavedProgress {
   spunWheels: string[];
   litBraziers: string[];
   greetedGuides: string[];
+  wonBaghChal: boolean;
+  madalBestScore: number;
+  postcardsTaken: number;
   elapsedSeconds: number;
   timeOfDay: TimeOfDay;
+  weather: WeatherType;
 }
 
 interface LightingPreset {
@@ -52,7 +66,7 @@ const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
   dawn: {
     sky: 0xdca78e,
     fog: 0xd9a893,
-    fogDensity: 0.0044,
+    fogDensity: 0.0041,
     sunColor: 0xffc692,
     sunIntensity: 2.1,
     sunPos: [65, 36, 42],
@@ -67,7 +81,7 @@ const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
   noon: {
     sky: 0x89bee8,
     fog: 0xb7d5eb,
-    fogDensity: 0.0033,
+    fogDensity: 0.003,
     sunColor: 0xfff3de,
     sunIntensity: 2.65,
     sunPos: [48, 86, 52],
@@ -82,7 +96,7 @@ const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
   sunset: {
     sky: 0xd9875e,
     fog: 0xd6906c,
-    fogDensity: 0.0042,
+    fogDensity: 0.0039,
     sunColor: 0xffa65e,
     sunIntensity: 2.35,
     sunPos: [-78, 28, -32],
@@ -92,26 +106,25 @@ const LIGHTING_PRESETS: Record<TimeOfDay, LightingPreset> = {
     rimColor: 0xffb366,
     rimIntensity: 0.7,
     exposure: 1.1,
-    lanternPower: 0.9,
+    lanternPower: 0.92,
   },
   night: {
-    sky: 0x10182b,
+    sky: 0x0f1729,
     fog: 0x152038,
-    fogDensity: 0.0048,
+    fogDensity: 0.0044,
     sunColor: 0x8eb0f0,
     sunIntensity: 0.85,
     sunPos: [-45, 72, -55],
     hemiSky: 0x2c4270,
     hemiGround: 0x1f1916,
-    hemiIntensity: 0.68,
+    hemiIntensity: 0.7,
     rimColor: 0x779be6,
     rimIntensity: 0.5,
-    exposure: 1.12,
-    lanternPower: 1.35,
+    exposure: 1.14,
+    lanternPower: 1.4,
   },
 };
 
-// Pre-allocated scratch math helpers (zero GC inside animation loop)
 const _tmpSky = new THREE.Color();
 const _tmpTarget = new THREE.Color();
 const _fwd = new THREE.Vector3();
@@ -123,6 +136,7 @@ const _lookGoal = new THREE.Vector3();
 export class NepalGameEngine {
   private container: HTMLElement;
   private onSnapshot: (snap: GameSnapshot) => void;
+  private onOpenMiniGame: (game: ActiveMiniGame) => void;
 
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
@@ -132,7 +146,7 @@ export class NepalGameEngine {
   private world!: WorldRefs;
   private playerRig!: PlayerRig;
   private particles!: ParticlePool;
-  private audio = new HimalayanAudio();
+  public readonly audio = new HimalayanAudio();
 
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
@@ -149,12 +163,24 @@ export class NepalGameEngine {
   // Game State
   private mode: GameMode = 'title';
   private timeOfDay: TimeOfDay = 'sunset';
+  private autoCycle = false;
+  private autoCycleTimer = 0;
+  private weather: WeatherType = 'clear';
+  private cameraView: CameraViewMode = 'third';
+  private pointerLocked = false;
+  private photoMode = false;
+  private photoFov = 48;
+  private inBoat = false;
+  private isGliding = false;
   private elapsedSeconds = 0;
   private discoveredLandmarks = new Set<string>();
   private collectedRelics = new Set<string>();
   private spunWheels = new Set<string>();
   private litBraziers = new Set<string>();
   private greetedGuides = new Set<string>();
+  private wonBaghChal = false;
+  private madalBestScore = 0;
+  private postcardsTaken = 0;
   private completed = false;
 
   // Player Physics State
@@ -162,16 +188,17 @@ export class NepalGameEngine {
   private playerY = 2.0;
   private playerZ = 38;
   private playerVy = 0;
-  private playerHeading = Math.PI; // facing North (-Z) toward Pagoda & Himalayas!
+  private playerHeading = Math.PI;
   private grounded = true;
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
   private squash = 0;
   private stepDist = 0;
   private shakeTime = 0;
+  private paddleSoundTimer = 0;
 
   // Camera State
-  private cameraYaw = 0; // looking toward -Z (North)
+  private cameraYaw = 0;
   private cameraPitch = 0.28;
   private cameraDist = 11.5;
   private titleOrbitAngle = 0.36;
@@ -179,12 +206,19 @@ export class NepalGameEngine {
   private lastPointerX = 0;
   private lastPointerY = 0;
 
-  // Inputs
+  // Virtual Mobile Inputs
+  private virtualMoveX = 0;
+  private virtualMoveY = 0;
+  private virtualSprint = false;
+  private virtualGlide = false;
+
+  // Inputs & Modals
   private keys = new Set<string>();
   private nearbyAction: {
     key: string;
     label: string;
     sublabel?: string;
+    kind?: 'interact' | 'boat' | 'baghchal' | 'madal';
     exec: () => void;
   } | null = null;
   private activeToast: GameSnapshot['activeToast'] = null;
@@ -195,9 +229,14 @@ export class NepalGameEngine {
   private currentLanternPower = 0.9;
   private emberTimer = 0;
 
-  constructor(container: HTMLElement, onSnapshot: (snap: GameSnapshot) => void) {
+  constructor(
+    container: HTMLElement,
+    onSnapshot: (snap: GameSnapshot) => void,
+    onOpenMiniGame: (game: ActiveMiniGame) => void,
+  ) {
     this.container = container;
     this.onSnapshot = onSnapshot;
+    this.onOpenMiniGame = onOpenMiniGame;
     this.loadProgress();
     this.initScene();
     this.bindEvents();
@@ -227,6 +266,7 @@ export class NepalGameEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: true, // Required for real Photo Mode PNG postcard downloads
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -234,7 +274,10 @@ export class NepalGameEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(this.container.clientWidth || window.innerWidth, this.container.clientHeight || window.innerHeight);
+    this.renderer.setSize(
+      this.container.clientWidth || window.innerWidth,
+      this.container.clientHeight || window.innerHeight,
+    );
 
     this.container.innerHTML = '';
     this.container.appendChild(this.renderer.domElement);
@@ -245,7 +288,6 @@ export class NepalGameEngine {
     this.fog = new THREE.FogExp2(p.fog, p.fogDensity);
     this.scene.fog = this.fog;
 
-    // Mandatory studio environment reflection for realistic gold/brass & water
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
@@ -253,11 +295,10 @@ export class NepalGameEngine {
     this.camera = new THREE.PerspectiveCamera(
       52,
       (this.container.clientWidth || window.innerWidth) / (this.container.clientHeight || window.innerHeight),
-      0.3,
-      460,
+      0.25,
+      490,
     );
 
-    // 3-point warm/cool outdoor Himalayan lighting rig (1 shadow caster)
     this.hemiLight = new THREE.HemisphereLight(p.hemiSky, p.hemiGround, p.hemiIntensity);
     this.scene.add(this.hemiLight);
 
@@ -266,8 +307,8 @@ export class NepalGameEngine {
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 230;
-    const d = 62;
+    this.sunLight.shadow.camera.far = 250;
+    const d = 68;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -281,7 +322,6 @@ export class NepalGameEngine {
     this.rimLight.position.set(0, 42, -95);
     this.scene.add(this.rimLight);
 
-    // Procedural Textures, Materials, World, Player, Particles
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
     this.mats = buildMaterialPalette(this.textures);
     this.world = buildNepalWorld(this.mats);
@@ -296,10 +336,8 @@ export class NepalGameEngine {
     this.particles = new ParticlePool(this.textures.glowSpriteMap);
     this.scene.add(this.particles.points);
 
-    // Sync world visuals to any restored saved state
     this.applySavedWorldVisuals();
 
-    // Subtle pre-warm on hardware GPUs
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -334,29 +372,19 @@ export class NepalGameEngine {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as Partial<SavedProgress>;
-      if (Array.isArray(saved.discoveredLandmarks)) {
-        this.discoveredLandmarks = new Set(saved.discoveredLandmarks);
-      }
-      if (Array.isArray(saved.collectedRelics)) {
-        this.collectedRelics = new Set(saved.collectedRelics);
-      }
-      if (Array.isArray(saved.spunWheels)) {
-        this.spunWheels = new Set(saved.spunWheels);
-      }
-      if (Array.isArray(saved.litBraziers)) {
-        this.litBraziers = new Set(saved.litBraziers);
-      }
-      if (Array.isArray(saved.greetedGuides)) {
-        this.greetedGuides = new Set(saved.greetedGuides);
-      }
-      if (typeof saved.elapsedSeconds === 'number') {
-        this.elapsedSeconds = saved.elapsedSeconds;
-      }
-      if (saved.timeOfDay && LIGHTING_PRESETS[saved.timeOfDay]) {
-        this.timeOfDay = saved.timeOfDay;
-      }
+      if (Array.isArray(saved.discoveredLandmarks)) this.discoveredLandmarks = new Set(saved.discoveredLandmarks);
+      if (Array.isArray(saved.collectedRelics)) this.collectedRelics = new Set(saved.collectedRelics);
+      if (Array.isArray(saved.spunWheels)) this.spunWheels = new Set(saved.spunWheels);
+      if (Array.isArray(saved.litBraziers)) this.litBraziers = new Set(saved.litBraziers);
+      if (Array.isArray(saved.greetedGuides)) this.greetedGuides = new Set(saved.greetedGuides);
+      if (typeof saved.wonBaghChal === 'boolean') this.wonBaghChal = saved.wonBaghChal;
+      if (typeof saved.madalBestScore === 'number') this.madalBestScore = saved.madalBestScore;
+      if (typeof saved.postcardsTaken === 'number') this.postcardsTaken = saved.postcardsTaken;
+      if (typeof saved.elapsedSeconds === 'number') this.elapsedSeconds = saved.elapsedSeconds;
+      if (saved.timeOfDay && LIGHTING_PRESETS[saved.timeOfDay]) this.timeOfDay = saved.timeOfDay;
+      if (saved.weather) this.weather = saved.weather;
     } catch {
-      // Ignore corrupt save data
+      // Ignore corrupt save
     }
   }
 
@@ -368,23 +396,27 @@ export class NepalGameEngine {
         spunWheels: Array.from(this.spunWheels),
         litBraziers: Array.from(this.litBraziers),
         greetedGuides: Array.from(this.greetedGuides),
+        wonBaghChal: this.wonBaghChal,
+        madalBestScore: this.madalBestScore,
+        postcardsTaken: this.postcardsTaken,
         elapsedSeconds: this.elapsedSeconds,
         timeOfDay: this.timeOfDay,
+        weather: this.weather,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore quota errors
+      // Ignore quota
     }
   }
 
-  // ---- Public API called by React shell ----
+  // ---- Public API ----
 
   public startGame(): void {
     this.audio.unlock();
     this.mode = 'playing';
     this.activeDialog = null;
     this.audio.playTempleBell(false);
-    this.pushToast('Kathmandu Valley', 'Your pilgrimage begins', 'Discover landmarks, spin prayer wheels, and light the braziers.');
+    this.pushToast('Nepal Valley Awaits', 'New regions unlocked', 'Visit Pokhara Phewa Lake, Chitwan, Upper Mustang & Asan Market!');
     this.emitSnapshot();
   }
 
@@ -392,6 +424,7 @@ export class NepalGameEngine {
     if (this.mode === 'playing') {
       this.mode = 'paused';
       this.keys.clear();
+      this.exitPointerLock();
       this.emitSnapshot();
     }
   }
@@ -415,7 +448,28 @@ export class NepalGameEngine {
     if (open) {
       this.keys.clear();
       this.isDragging = false;
+      this.exitPointerLock();
     }
+  }
+
+  public recordBaghChalWin(): void {
+    this.wonBaghChal = true;
+    this.audio.playVictoryChord();
+    this.particles.burst(this.playerX, this.playerY + 1.4, this.playerZ, 28, 0xf2be49, 3.6, -1.6, 0.95);
+    this.pushToast('Bagh-Chal Victory', 'Tigers outsmarted!', '+350 Heritage Points recorded in your journal.');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public recordMadalScore(score: number): void {
+    if (score > this.madalBestScore) {
+      this.madalBestScore = score;
+    }
+    this.audio.playTempleBell(true);
+    this.particles.burst(this.playerX, this.playerY + 1.4, this.playerZ, 28, 0xf2be49, 3.6, -1.6, 0.95);
+    this.pushToast('Madal Ceremony Complete', `Best rhythm: ${this.madalBestScore}`, 'The courtyard echoes with your folk beat.');
+    this.saveProgress();
+    this.emitSnapshot();
   }
 
   public resetJourney(): void {
@@ -425,15 +479,25 @@ export class NepalGameEngine {
     this.spunWheels.clear();
     this.litBraziers.clear();
     this.greetedGuides.clear();
+    this.wonBaghChal = false;
+    this.madalBestScore = 0;
     this.elapsedSeconds = 0;
     this.completed = false;
     this.activeDialog = null;
+    this.inBoat = false;
+    this.isGliding = false;
+    this.photoMode = false;
     this.playerX = 0;
     this.playerZ = 38;
     this.playerY = walkableHeightAt(this.playerX, this.playerZ);
     this.playerVy = 0;
     this.playerHeading = Math.PI;
     this.cameraYaw = 0;
+    this.world.playerBoat.x = -61.5;
+    this.world.playerBoat.z = 0;
+    this.world.playerBoat.heading = -Math.PI / 2;
+    this.world.playerBoat.speed = 0;
+    this.world.playerBoat.group.position.set(-61.5, LAKE_WATER_Y, 0);
 
     this.world.relics.forEach((r) => {
       r.collected = false;
@@ -458,15 +522,122 @@ export class NepalGameEngine {
   }
 
   public setTimeOfDay(tod: TimeOfDay): void {
+    const prev = this.timeOfDay;
     this.timeOfDay = tod;
+    if (prev !== tod && (tod === 'sunset' || tod === 'night')) {
+      this.audio.playTempleBell(true);
+    }
     this.saveProgress();
     this.emitSnapshot();
   }
 
   public cycleTimeOfDay(): void {
     const order: TimeOfDay[] = ['dawn', 'noon', 'sunset', 'night'];
-    const next = order[(order.indexOf(this.timeOfDay) + 1) % order.length];
-    this.setTimeOfDay(next);
+    this.setTimeOfDay(order[(order.indexOf(this.timeOfDay) + 1) % order.length]);
+  }
+
+  public toggleAutoCycle(): void {
+    this.autoCycle = !this.autoCycle;
+    this.autoCycleTimer = 0;
+    this.pushToast('Sky Cycle', this.autoCycle ? 'Auto Day/Night Enabled' : 'Manual Time Mode', this.autoCycle ? 'Dawn, Day, Golden & Tihar flow automatically.' : 'Select any sky preset freely.');
+    this.emitSnapshot();
+  }
+
+  public setWeather(w: WeatherType): void {
+    this.weather = w;
+    this.audio.setRainLevel(w === 'rain' ? 1 : 0);
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public cycleWeather(): void {
+    const order: WeatherType[] = ['clear', 'mist', 'rain', 'snow'];
+    this.setWeather(order[(order.indexOf(this.weather) + 1) % order.length]);
+  }
+
+  public toggleCameraView(): void {
+    this.cameraView = this.cameraView === 'third' ? 'first' : 'third';
+    this.playerRig.setFirstPerson(this.cameraView === 'first' && !this.inBoat);
+    this.pushToast('Camera View', this.cameraView === 'first' ? 'First-Person Explorer' : 'Third-Person Follow', 'Press C anytime to switch views.');
+    this.emitSnapshot();
+  }
+
+  public togglePointerLock(): void {
+    if (document.pointerLockElement === this.renderer.domElement) {
+      this.exitPointerLock();
+    } else {
+      this.renderer.domElement.requestPointerLock?.();
+    }
+  }
+
+  private exitPointerLock(): void {
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  public togglePhotoMode(): void {
+    this.photoMode = !this.photoMode;
+    this.camera.fov = this.photoMode ? this.photoFov : 52;
+    this.camera.updateProjectionMatrix();
+    if (this.photoMode) {
+      this.exitPointerLock();
+    }
+    this.emitSnapshot();
+  }
+
+  public setPhotoFov(fov: number): void {
+    this.photoFov = THREE.MathUtils.clamp(fov, 26, 78);
+    if (this.photoMode) {
+      this.camera.fov = this.photoFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.emitSnapshot();
+  }
+
+  /** Capture current WebGL scene onto an engraved Nepal Postcard PNG and download! */
+  public downloadPostcard(caption: string): void {
+    this.audio.unlock();
+    this.audio.playShutter();
+    this.renderer.render(this.scene, this.camera);
+    const src = this.renderer.domElement;
+
+    const out = document.createElement('canvas');
+    const pad = 28;
+    const footerH = 88;
+    out.width = src.width + pad * 2;
+    out.height = src.height + pad * 2 + footerH;
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+
+    // Warm obsidian & saffron postcard frame
+    ctx.fillStyle = '#15120f';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(src, pad, pad);
+
+    ctx.strokeStyle = '#d99b26';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(pad - 1, pad - 1, src.width + 2, src.height + 2);
+
+    const textY = pad + src.height + 38;
+    ctx.fillStyle = '#f2be49';
+    ctx.font = 'bold 26px Cinzel, Georgia, serif';
+    ctx.fillText(caption.trim() || getRegionName(this.playerX, this.playerZ), pad + 6, textY);
+
+    ctx.fillStyle = '#f4ede1';
+    ctx.font = '15px "IBM Plex Mono", monospace';
+    const meta = `NEPAL: VALLEY OF HERITAGE  ·  ${Math.round(1320 + Math.max(0, this.playerY - 1.5) * 28)} m  ·  ${this.timeOfDay.toUpperCase()} / ${this.weather.toUpperCase()}`;
+    ctx.fillText(meta, pad + 6, textY + 30);
+
+    const link = document.createElement('a');
+    link.download = `nepal-postcard-${Date.now()}.png`;
+    link.href = out.toDataURL('image/png');
+    link.click();
+
+    this.postcardsTaken++;
+    this.saveProgress();
+    this.pushToast('Postcard Saved', 'Scenic snapshot downloaded', `${this.postcardsTaken} postcards saved in your album.`);
+    this.emitSnapshot();
   }
 
   public toggleMute(): void {
@@ -478,7 +649,10 @@ export class NepalGameEngine {
   public teleportToLandmark(landmarkId: string): void {
     const lm = LANDMARKS.find((l) => l.id === landmarkId);
     if (!lm) return;
-    // Offset safely south of the central building so player never lands inside geometry
+    this.inBoat = false;
+    this.isGliding = false;
+    this.playerRig.setFirstPerson(this.cameraView === 'first');
+
     let tx = lm.x;
     let tz = lm.z + 11.5;
     if (lm.id === 'great-stupa') {
@@ -487,12 +661,27 @@ export class NepalGameEngine {
     } else if (lm.id === 'lumbini-garden') {
       tx = lm.x + 11;
       tz = lm.z - 6;
+    } else if (lm.id === 'tal-barahi') {
+      tx = LAKE_CENTER.x;
+      tz = LAKE_CENTER.z + 4.8;
+    } else if (lm.id === 'phewa-dock') {
+      tx = -52.5;
+      tz = 0;
+    } else if (lm.id === 'mustang-monastery') {
+      tx = -58;
+      tz = -68;
+    } else if (lm.id === 'chitwan-reserve') {
+      tx = 70;
+      tz = 46;
     } else if (lm.id === 'royal-hiti') {
       tx = lm.x;
       tz = lm.z + 3.8;
     } else if (lm.id === 'durbar-pagoda') {
       tx = 0;
       tz = 33;
+    } else if (lm.id === 'asan-bazaar') {
+      tx = -2;
+      tz = 54;
     }
     this.playerX = tx;
     this.playerZ = tz;
@@ -511,9 +700,67 @@ export class NepalGameEngine {
       this.dismissDialog();
       return;
     }
+    if (this.inBoat) {
+      this.disembarkBoat();
+      return;
+    }
     if (this.nearbyAction) {
       this.nearbyAction.exec();
     }
+  }
+
+  // Mobile Virtual Control Hooks
+  public setVirtualMove(x: number, y: number): void {
+    this.virtualMoveX = x;
+    this.virtualMoveY = y;
+  }
+
+  public setVirtualSprint(active: boolean): void {
+    this.virtualSprint = active;
+  }
+
+  public setVirtualGlide(active: boolean): void {
+    this.virtualGlide = active;
+  }
+
+  public triggerJump(): void {
+    if (this.mode === 'playing') {
+      this.audio.unlock();
+      this.jumpBufferTimer = 0.14;
+    }
+  }
+
+  public injectLookDelta(dx: number, dy: number): void {
+    this.cameraYaw -= dx * 0.0055;
+    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.0042, 0.06, 0.92);
+  }
+
+  private disembarkBoat(): void {
+    const b = this.world.playerBoat;
+    const dIsland = Math.hypot(b.x - LAKE_CENTER.x, b.z - LAKE_CENTER.z);
+    if (dIsland < ISLAND_RADIUS + 4.8) {
+      // Disembark onto Tal Barahi Island Temple!
+      const ang = Math.atan2(b.z - LAKE_CENTER.z, b.x - LAKE_CENTER.x);
+      this.playerX = LAKE_CENTER.x + Math.cos(ang) * (ISLAND_RADIUS - 1.1);
+      this.playerZ = LAKE_CENTER.z + Math.sin(ang) * (ISLAND_RADIUS - 1.1);
+      this.inBoat = false;
+      this.playerY = walkableHeightAt(this.playerX, this.playerZ);
+      this.playerRig.setFirstPerson(this.cameraView === 'first');
+      this.audio.playFootstep('stone', false);
+      this.pushToast('Tal Barahi Island', 'Disembarked safely', 'Explore the island temple or board again with E.');
+      this.emitSnapshot();
+      return;
+    }
+
+    // Disembark onto eastern dock / shore
+    this.playerX = -53.5;
+    this.playerZ = THREE.MathUtils.clamp(b.z, -5, 5);
+    this.inBoat = false;
+    this.playerY = walkableHeightAt(this.playerX, this.playerZ);
+    this.playerRig.setFirstPerson(this.cameraView === 'first');
+    this.audio.playFootstep('wood', false);
+    this.pushToast('Phewa Dock', 'Back on shore', 'Press E near the boat anytime to set sail again.');
+    this.emitSnapshot();
   }
 
   // ---- Input Handling ----
@@ -525,21 +772,19 @@ export class NepalGameEngine {
     }
 
     if (this.mode === 'title') {
-      if (code === 'Enter' || code === 'Space') {
-        this.startGame();
-      }
+      if (code === 'Enter' || code === 'Space') this.startGame();
       return;
     }
 
     if (code === 'Escape') {
-      if (this.modalOpen) return;
-      if (this.activeDialog) {
-        this.dismissDialog();
-      } else if (this.mode === 'playing') {
-        this.pauseGame();
-      } else if (this.mode === 'paused') {
-        this.resumeGame();
+      if (this.photoMode) {
+        this.togglePhotoMode();
+        return;
       }
+      if (this.modalOpen) return;
+      if (this.activeDialog) this.dismissDialog();
+      else if (this.mode === 'playing') this.pauseGame();
+      else if (this.mode === 'paused') this.resumeGame();
       return;
     }
 
@@ -547,18 +792,31 @@ export class NepalGameEngine {
       this.cycleTimeOfDay();
       return;
     }
-
+    if (code === 'KeyV' && !e.repeat) {
+      this.cycleWeather();
+      return;
+    }
+    if (code === 'KeyC' && !e.repeat && !this.modalOpen) {
+      this.toggleCameraView();
+      return;
+    }
+    if (code === 'KeyP' && !e.repeat && !this.modalOpen) {
+      this.togglePhotoMode();
+      return;
+    }
+    if (code === 'KeyL' && !e.repeat && !this.modalOpen && !this.photoMode) {
+      this.togglePointerLock();
+      return;
+    }
     if (code === 'KeyM' && !e.repeat) {
       this.toggleMute();
       return;
     }
-
     if (code === 'KeyE' && !e.repeat) {
       this.triggerInteract();
       return;
     }
-
-    if (code === 'Space' && !e.repeat && this.mode === 'playing') {
+    if (code === 'Space' && !e.repeat && this.mode === 'playing' && !this.inBoat) {
       this.jumpBufferTimer = 0.14;
     }
 
@@ -583,22 +841,35 @@ export class NepalGameEngine {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (!this.isDragging || this.mode !== 'playing') return;
+    if (this.mode !== 'playing') return;
+    if (this.pointerLocked) {
+      this.injectLookDelta(e.movementX, e.movementY);
+      return;
+    }
+    if (!this.isDragging) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.cameraYaw -= dx * 0.0055;
-    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.0042, 0.08, 0.92);
+    this.injectLookDelta(dx, dy);
   };
 
   private onPointerUp = () => {
     this.isDragging = false;
   };
 
+  private onPointerLockChange = () => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    this.emitSnapshot();
+  };
+
   private onWheel = (e: WheelEvent) => {
     if (this.mode !== 'playing') return;
-    this.cameraDist = THREE.MathUtils.clamp(this.cameraDist + e.deltaY * 0.012, 6.2, 22);
+    if (this.photoMode) {
+      this.setPhotoFov(this.photoFov + e.deltaY * 0.03);
+      return;
+    }
+    this.cameraDist = THREE.MathUtils.clamp(this.cameraDist + e.deltaY * 0.012, 6.2, 23);
   };
 
   private onResize = () => {
@@ -614,6 +885,7 @@ export class NepalGameEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('resize', this.onResize);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -627,6 +899,7 @@ export class NepalGameEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
@@ -634,15 +907,13 @@ export class NepalGameEngine {
     dom.removeEventListener('wheel', this.onWheel);
   }
 
-  // ---- Main Simulation Loop ----
+  // ---- Main Loop ----
 
   private scheduleNextFrame(): void {
     if (this.disposed) return;
     if (this.isSoftwareGl) {
       this.afterDraw(() => {
-        if (!this.disposed) {
-          this.frameId = requestAnimationFrame(this.tick);
-        }
+        if (!this.disposed) this.frameId = requestAnimationFrame(this.tick);
       });
     } else {
       this.frameId = requestAnimationFrame(this.tick);
@@ -663,9 +934,8 @@ export class NepalGameEngine {
         return;
       }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-      if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
-      } else {
+      if (state === gl.UNSIGNALED) this.frameId = window.setTimeout(poll, 5);
+      else {
         if (sync) gl.deleteSync(sync);
         this.frameId = window.setTimeout(cb, 80);
       }
@@ -680,17 +950,30 @@ export class NepalGameEngine {
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     this.elapsedClock += dt;
 
+    if (this.autoCycle && this.mode === 'playing') {
+      this.autoCycleTimer += dt;
+      if (this.autoCycleTimer >= 36) {
+        this.autoCycleTimer = 0;
+        this.cycleTimeOfDay();
+      }
+    }
+
     this.updateAtmosphere(dt);
     this.updateWorldAnimations(dt);
+    this.updateWeatherFX(dt);
     this.particles.update(dt);
 
     if (this.mode === 'title') {
       this.titleOrbitAngle += dt * 0.095;
       this.positionTitleCamera(this.elapsedClock);
-      this.playerRig.updateAnimation(dt, 0, false, true, 0);
+      this.playerRig.updateAnimation(dt, 0, false, true, false, 0);
     } else if (this.mode === 'playing') {
       this.elapsedSeconds += dt;
-      this.updatePlayer(dt);
+      if (this.inBoat) {
+        this.updateBoat(dt);
+      } else {
+        this.updatePlayer(dt);
+      }
       this.updateInteractions();
       this.updateFollowCamera(dt);
     } else {
@@ -717,34 +1000,36 @@ export class NepalGameEngine {
   };
 
   private positionTitleCamera(t: number): void {
-    // Sweeping panoramic orbit showcasing Nyatapola Pagoda, Great Stupa, River & Himalayan peaks!
-    const radius = 38 + Math.sin(t * 0.12) * 4;
-    const cx = -10;
-    const cz = 10;
+    const radius = 42 + Math.sin(t * 0.12) * 5;
     this.camera.position.set(
-      cx + Math.sin(this.titleOrbitAngle) * radius,
-      14.5 + Math.sin(t * 0.25) * 1.6,
-      cz + Math.cos(this.titleOrbitAngle) * radius,
+      -12 + Math.sin(this.titleOrbitAngle) * radius,
+      15.5 + Math.sin(t * 0.25) * 1.6,
+      12 + Math.cos(this.titleOrbitAngle) * radius,
     );
-    this.camera.lookAt(-8, 7.2, -10);
+    this.camera.lookAt(-12, 7.2, -10);
   }
 
   private updateAtmosphere(dt: number): void {
     const p = LIGHTING_PRESETS[this.timeOfDay];
     const k = 1 - Math.exp(-2.8 * dt);
 
+    const fogBoost = this.weather === 'mist' ? 0.0095 : this.weather === 'rain' ? 0.0068 : this.weather === 'snow' ? 0.006 : p.fogDensity;
+    const sunWeatherDim = this.weather === 'rain' ? 0.62 : this.weather === 'snow' ? 0.78 : this.weather === 'mist' ? 0.8 : 1.0;
+
     _tmpSky.copy(this.scene.background as THREE.Color);
     _tmpTarget.setHex(p.sky);
+    if (this.weather === 'mist') _tmpTarget.lerp(new THREE.Color(0xcbd5db), 0.45);
+    if (this.weather === 'rain') _tmpTarget.lerp(new THREE.Color(0x475569), 0.55);
+    if (this.weather === 'snow') _tmpTarget.lerp(new THREE.Color(0xd2dde6), 0.42);
     _tmpSky.lerp(_tmpTarget, k);
     (this.scene.background as THREE.Color).copy(_tmpSky);
 
-    _tmpTarget.setHex(p.fog);
     this.fog.color.lerp(_tmpTarget, k);
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, p.fogDensity, k);
+    this.fog.density = THREE.MathUtils.lerp(this.fog.density, fogBoost, k);
 
     _tmpTarget.setHex(p.sunColor);
     this.sunLight.color.lerp(_tmpTarget, k);
-    this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, p.sunIntensity, k);
+    this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, p.sunIntensity * sunWeatherDim, k);
     this.sunLight.position.x = THREE.MathUtils.lerp(this.sunLight.position.x, this.playerX + p.sunPos[0] * 0.65, k);
     this.sunLight.position.y = THREE.MathUtils.lerp(this.sunLight.position.y, p.sunPos[1], k);
     this.sunLight.position.z = THREE.MathUtils.lerp(this.sunLight.position.z, this.playerZ + p.sunPos[2] * 0.65, k);
@@ -763,34 +1048,79 @@ export class NepalGameEngine {
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(this.renderer.toneMappingExposure, p.exposure, k);
 
     this.currentLanternPower = THREE.MathUtils.lerp(this.currentLanternPower, p.lanternPower, k);
-    this.mats.lanternGlow.emissiveIntensity = 0.25 + this.currentLanternPower * 1.4;
-    this.mats.windowGlow.emissiveIntensity = Math.max(0.05, (this.currentLanternPower - 0.35) * 1.45);
-    this.world.lanternLights.forEach((l) => {
-      l.intensity = this.currentLanternPower * 2.2;
-    });
-    this.world.lanternSprites.forEach((s) => {
-      s.material.opacity = 0.14 + this.currentLanternPower * 0.56;
-    });
+    this.mats.lanternGlow.emissiveIntensity = 0.25 + this.currentLanternPower * 1.45;
+    this.mats.windowGlow.emissiveIntensity = Math.max(0.05, (this.currentLanternPower - 0.35) * 1.5);
+    this.world.lanternLights.forEach((l) => (l.intensity = this.currentLanternPower * 2.3));
+    this.world.lanternSprites.forEach((s) => (s.material.opacity = 0.14 + this.currentLanternPower * 0.58));
+
+    // Stars & Crescent Moon smoothly fade in at Dusk / Tihar Night
+    const nightVis = this.timeOfDay === 'night' ? 0.92 : this.timeOfDay === 'sunset' ? 0.3 : 0;
+    const starMat = this.world.starfield.material as THREE.PointsMaterial;
+    starMat.opacity = THREE.MathUtils.lerp(starMat.opacity, nightVis, k);
+    const moonMat = this.world.moonMesh.material as THREE.MeshBasicMaterial;
+    moonMat.opacity = THREE.MathUtils.lerp(moonMat.opacity, nightVis * 0.9, k);
+
+    // Fireflies glow around Lumbini & Chitwan at Sunset/Night
+    const ffMat = this.world.fireflyPoints.material as THREE.PointsMaterial;
+    ffMat.opacity = THREE.MathUtils.lerp(ffMat.opacity, this.timeOfDay === 'night' ? 0.85 : this.timeOfDay === 'sunset' ? 0.45 : 0, k);
+  }
+
+  private updateWeatherFX(dt: number): void {
+    const rainMat = this.world.rainPoints.material as THREE.PointsMaterial;
+    rainMat.opacity = THREE.MathUtils.lerp(rainMat.opacity, this.weather === 'rain' ? 0.65 : 0, dt * 3);
+    if (rainMat.opacity > 0.02) {
+      const pos = this.world.rainPoints.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) - 34 * dt;
+        if (y < 0) {
+          y = 40;
+          pos.setX(i, this.playerX + (Math.random() - 0.5) * 90);
+          pos.setZ(i, this.playerZ + (Math.random() - 0.5) * 90);
+        }
+        pos.setY(i, y);
+      }
+      pos.needsUpdate = true;
+    }
+
+    const snowMat = this.world.snowPoints.material as THREE.PointsMaterial;
+    snowMat.opacity = THREE.MathUtils.lerp(snowMat.opacity, this.weather === 'snow' ? 0.85 : 0, dt * 3);
+    if (snowMat.opacity > 0.02) {
+      const pos = this.world.snowPoints.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i) + Math.sin(this.elapsedClock + i) * 1.1 * dt;
+        let y = pos.getY(i) - 4.2 * dt;
+        if (y < 0) {
+          y = 38;
+          x = this.playerX + (Math.random() - 0.5) * 92;
+          pos.setZ(i, this.playerZ + (Math.random() - 0.5) * 92);
+        }
+        pos.setX(i, x);
+        pos.setY(i, y);
+      }
+      pos.needsUpdate = true;
+    }
   }
 
   private updateWorldAnimations(dt: number): void {
     const t = this.elapsedClock;
 
-    // Gentle mountain breeze fluttering all 5-color prayer flags
     for (let i = 0; i < this.world.prayerFlagMeshes.length; i++) {
       const f = this.world.prayerFlagMeshes[i];
       const ph = (f.userData.phase as number) || 0;
       f.rotation.x = 0.12 + Math.sin(t * 3.1 + ph) * 0.26;
     }
 
-    // Flowing Bagmati River UV scroll
     if (this.world.riverWaterMat.map) {
       this.world.riverWaterMat.map.offset.y = -t * 0.18;
     }
 
-    // Royal Hiti falling water shimmer
     this.world.hitiWaterStream.scale.x = 0.92 + Math.sin(t * 9) * 0.08;
     this.world.hitiWaterStream.scale.z = 0.92 + Math.cos(t * 11) * 0.08;
+
+    // Gentle breeze sway on Chitwan tall elephant grass
+    if (this.world.grassMesh) {
+      this.world.grassMesh.rotation.z = Math.sin(t * 1.2) * 0.015;
+    }
 
     // Bobbing Golden Diyo Relics
     for (let i = 0; i < this.world.relics.length; i++) {
@@ -800,19 +1130,17 @@ export class NepalGameEngine {
       r.group.rotation.y = t * 1.4 + i;
     }
 
-    // Spinning Mani Prayer Wheels with natural rotational damping
+    // Spinning Mani Prayer Wheels
     for (let i = 0; i < this.world.wheelBanks.length; i++) {
       const wb = this.world.wheelBanks[i];
       wb.angularVelocity = Math.max(wb.spun ? 0.85 : 0.2, wb.angularVelocity * Math.exp(-0.9 * dt));
       for (let j = 0; j < wb.cylinders.length; j++) {
         wb.cylinders[j].rotation.y += wb.angularVelocity * dt;
       }
-      if (!wb.spun) {
-        wb.halo.material.opacity = 0.34 + Math.sin(t * 2.8 + i) * 0.14;
-      }
+      if (!wb.spun) wb.halo.material.opacity = 0.34 + Math.sin(t * 2.8 + i) * 0.14;
     }
 
-    // Flickering lit courtyard fire braziers + rising embers
+    // Lit Braziers + Embers
     this.emberTimer += dt;
     const emitEmbers = this.emberTimer > 0.16;
     if (emitEmbers) this.emberTimer = 0;
@@ -823,12 +1151,33 @@ export class NepalGameEngine {
       b.flameSprite.material.opacity = 0.85 * flicker;
       b.flameSprite.scale.set(1.75 * flicker, 2.15 * flicker, 1);
       b.light.intensity = 2.6 * flicker;
-      if (emitEmbers) {
-        this.particles.emitEmber(b.def.x, b.group.position.y + 1.35, b.def.z);
-      }
+      if (emitEmbers) this.particles.emitEmber(b.def.x, b.group.position.y + 1.35, b.def.z);
     }
 
-    // Meandering Himalayan Yaks
+    // Tihar Festival Floating Sky Lanterns
+    const showLanterns = this.timeOfDay === 'sunset' || this.timeOfDay === 'night';
+    for (let i = 0; i < this.world.skyLanterns.length; i++) {
+      const sl = this.world.skyLanterns[i];
+      sl.group.visible = showLanterns;
+      if (!showLanterns) continue;
+      sl.y += sl.speed * dt;
+      if (sl.y > 46) sl.y = 8;
+      sl.group.position.set(sl.baseX + Math.sin(t * 0.4 + sl.phase) * 2.4, sl.y, sl.baseZ + Math.cos(t * 0.35 + sl.phase) * 2.4);
+    }
+
+    // Drifting Phewa Lake Water Lamps
+    for (let i = 0; i < this.world.floatingLamps.length; i++) {
+      const l = this.world.floatingLamps[i];
+      const ang = (l.userData.orbitA as number) + t * 0.03 * (i % 2 === 0 ? 1 : -1);
+      const rad = l.userData.orbitR as number;
+      l.position.set(
+        (l.userData.cx as number) + Math.cos(ang) * rad,
+        (l.userData.baseY as number) + Math.sin(t * 2 + i) * 0.03,
+        (l.userData.cz as number) + Math.sin(ang) * rad,
+      );
+    }
+
+    // Meandering Yaks
     for (let i = 0; i < this.world.yaks.length; i++) {
       const yak = this.world.yaks[i];
       yak.angle += yak.speed * dt;
@@ -838,7 +1187,36 @@ export class NepalGameEngine {
       yak.group.rotation.y = Math.atan2(-Math.sin(yak.angle), Math.cos(yak.angle));
     }
 
-    // Soaring iridescent Danphe birds
+    // Roaming Chitwan One-Horned Rhinos
+    for (let i = 0; i < this.world.rhinos.length; i++) {
+      const rh = this.world.rhinos[i];
+      rh.angle += rh.speed * dt;
+      const nx = rh.homeX + Math.cos(rh.angle) * rh.radius;
+      const nz = rh.homeZ + Math.sin(rh.angle) * rh.radius;
+      rh.group.position.set(nx, walkableHeightAt(nx, nz), nz);
+      rh.group.rotation.y = Math.atan2(-Math.sin(rh.angle), Math.cos(rh.angle));
+    }
+
+    // Strolling Valley Villagers & Doko Porters
+    for (let i = 0; i < this.world.villagers.length; i++) {
+      const v = this.world.villagers[i];
+      v.t += v.dir * v.speed * dt;
+      if (v.t >= 1) {
+        v.t = 1;
+        v.dir = -1;
+      } else if (v.t <= 0) {
+        v.t = 0;
+        v.dir = 1;
+      }
+      const vx = THREE.MathUtils.lerp(v.ax, v.bx, v.t);
+      const vz = THREE.MathUtils.lerp(v.az, v.bz, v.t);
+      v.group.position.set(vx, walkableHeightAt(vx, vz), vz);
+      const dx = (v.bx - v.ax) * v.dir;
+      const dz = (v.bz - v.az) * v.dir;
+      v.group.rotation.y = Math.atan2(dx, dz);
+    }
+
+    // Danphe Birds & Eagles
     for (let i = 0; i < this.world.birds.length; i++) {
       const bird = this.world.birds[i];
       bird.phase += bird.speed * dt;
@@ -852,39 +1230,113 @@ export class NepalGameEngine {
       bird.wingR.rotation.z = -flap;
     }
 
-    // Subtle idle breathing sway for guide NPCs
+    // Gentle boat bobbing when moored
+    if (!this.inBoat) {
+      this.world.playerBoat.group.position.y = LAKE_WATER_Y + Math.sin(t * 2.0) * 0.05;
+    }
+
+    // Guide breathing
     for (let i = 0; i < this.world.guides.length; i++) {
       const g = this.world.guides[i];
       g.group.position.y = g.baseY + Math.sin(t * 1.9 + i) * 0.025;
     }
   }
 
+  private updateBoat(dt: number): void {
+    const b = this.world.playerBoat;
+    const throttle =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) -
+      this.virtualMoveY;
+    const steer =
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) -
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      this.virtualMoveX;
+
+    if (!this.modalOpen && !this.activeDialog) {
+      const brisk = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprint;
+      const targetSpd = throttle * (brisk ? 10.2 : 6.8);
+      b.speed = THREE.MathUtils.lerp(b.speed, targetSpd, dt * 3.5);
+      b.heading += steer * 1.55 * dt;
+
+      let nx = b.x + Math.sin(b.heading) * b.speed * dt;
+      let nz = b.z + Math.cos(b.heading) * b.speed * dt;
+
+      // Clamp smoothly inside Phewa Lake water ring (around Tal Barahi island)
+      const dx = nx - LAKE_CENTER.x;
+      const dz = nz - LAKE_CENTER.z;
+      const dist = Math.hypot(dx, dz);
+      const maxR = LAKE_RADIUS - 2.6;
+      const minR = ISLAND_RADIUS + 2.2;
+      if (dist > maxR) {
+        nx = LAKE_CENTER.x + (dx / dist) * maxR;
+        nz = LAKE_CENTER.z + (dz / dist) * maxR;
+      } else if (dist < minR && dist > 0.01) {
+        nx = LAKE_CENTER.x + (dx / dist) * minR;
+        nz = LAKE_CENTER.z + (dz / dist) * minR;
+      }
+
+      b.x = nx;
+      b.z = nz;
+      this.cameraYaw = THREE.MathUtils.lerp(this.cameraYaw, b.heading + Math.PI, dt * 2.2);
+    }
+
+    const rowCycle = Math.abs(b.speed) > 0.5 ? Math.sin(this.elapsedClock * 6.0) * 0.42 : 0;
+    b.oarL.rotation.y = rowCycle;
+    b.oarR.rotation.y = -rowCycle;
+    b.group.position.set(b.x, LAKE_WATER_Y + Math.sin(this.elapsedClock * 2.5) * 0.05, b.z);
+    b.group.rotation.y = b.heading;
+
+    if (Math.abs(b.speed) > 1.2) {
+      this.paddleSoundTimer += dt;
+      if (this.paddleSoundTimer > 0.95) {
+        this.paddleSoundTimer = 0;
+        this.audio.playPaddleSplash();
+        this.particles.burst(b.x, LAKE_WATER_Y + 0.15, b.z, 5, 0xcbeaf5, 1.4, -0.4, 0.45);
+      }
+    }
+
+    // Seat player snugly inside boat
+    this.playerX = b.x;
+    this.playerZ = b.z;
+    this.playerY = LAKE_WATER_Y + 0.25;
+    this.playerHeading = b.heading;
+    this.playerRig.group.position.set(this.playerX, this.playerY, this.playerZ);
+    this.playerRig.group.rotation.y = b.heading;
+    this.playerRig.updateAnimation(dt, 0, false, true, false, 0);
+  }
+
   private updatePlayer(dt: number): void {
-    // Allow optional Q / Arrow camera rotation (never steals E Interact!)
     if (this.keys.has('KeyQ')) this.cameraYaw += dt * 1.9;
     if (this.keys.has('KeyR')) this.cameraYaw -= dt * 1.9;
 
-    const fwdInput = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const sideInput = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const sprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const fwdInput =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) -
+      this.virtualMoveY;
+    const sideInput =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) +
+      this.virtualMoveX;
+    const sprinting = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSprint;
 
-    // Camera-relative ground plane movement
     _fwd.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
     _right.set(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
     _moveDir.set(0, 0, 0);
     _moveDir.addScaledVector(_fwd, fwdInput);
     _moveDir.addScaledVector(_right, sideInput);
 
+    // Check Pokhara Paraglider scarf deploy when airborne & holding Space
+    const holdingGlide = (this.keys.has('Space') || this.virtualGlide) && !this.grounded && this.playerVy < 0.8;
+    this.isGliding = holdingGlide && !this.modalOpen && !this.activeDialog;
+
     let speed = 0;
     if (_moveDir.lengthSq() > 0.001 && !this.activeDialog && !this.modalOpen) {
       _moveDir.normalize();
-      speed = sprinting ? 13.8 : 8.2;
-      const nx = this.playerX + _moveDir.x * speed * dt;
-      const nz = this.playerZ + _moveDir.z * speed * dt;
+      speed = this.isGliding ? 16.5 : sprinting ? 14.2 : 8.4;
+      let rx = this.playerX + _moveDir.x * speed * dt;
+      let rz = this.playerZ + _moveDir.z * speed * dt;
 
-      // Soft circular collision push-out against landmarks, houses, trees, rocks
-      let rx = nx;
-      let rz = nz;
       const playerR = 0.55;
       for (let i = 0; i < this.world.colliders.length; i++) {
         const c = this.world.colliders[i];
@@ -893,13 +1345,11 @@ export class NepalGameEngine {
         const dist = Math.hypot(dx, dz);
         const minD = c.r + playerR;
         if (dist < minD && dist > 0.0001) {
-          const push = minD - dist;
-          rx += (dx / dist) * push;
-          rz += (dz / dist) * push;
+          rx += (dx / dist) * (minD - dist);
+          rz += (dz / dist) * (minD - dist);
         }
       }
 
-      // Natural outer valley rim containment
       const distCenter = Math.hypot(rx, rz);
       if (distCenter > VALLEY_PLAYABLE_RADIUS) {
         const s = VALLEY_PLAYABLE_RADIUS / distCenter;
@@ -910,36 +1360,29 @@ export class NepalGameEngine {
       this.playerX = rx;
       this.playerZ = rz;
 
-      // Smoothly turn player toward movement vector
       const targetHeading = Math.atan2(_moveDir.x, _moveDir.z);
       let diff = targetHeading - this.playerHeading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       this.playerHeading += diff * (1 - Math.exp(-12 * dt));
 
-      // Sync footstep cadence audio & tiny dust puff
       if (this.grounded) {
         this.stepDist += speed * dt;
-        const stride = sprinting ? 3.1 : 2.5;
-        if (this.stepDist >= stride) {
+        if (this.stepDist >= (sprinting ? 3.1 : 2.5)) {
           this.stepDist = 0;
-          const surf = getTerrainSurface(this.playerX, this.playerZ);
-          this.audio.playFootstep(surf, sprinting);
+          this.audio.playFootstep(getTerrainSurface(this.playerX, this.playerZ), sprinting);
         }
       }
     }
 
-    // Vertical gravity + coyote time + jump buffering
     const groundY = walkableHeightAt(this.playerX, this.playerZ);
-    if (this.grounded) {
-      this.coyoteTimer = 0.12;
-    } else {
-      this.coyoteTimer -= dt;
-    }
+    if (this.grounded) this.coyoteTimer = 0.12;
+    else this.coyoteTimer -= dt;
+
     if (this.jumpBufferTimer > 0) {
       this.jumpBufferTimer -= dt;
-      if (this.coyoteTimer > 0 && !this.activeDialog) {
-        this.playerVy = 9.2;
+      if (this.coyoteTimer > 0 && !this.activeDialog && !this.modalOpen) {
+        this.playerVy = 9.8;
         this.grounded = false;
         this.coyoteTimer = 0;
         this.jumpBufferTimer = 0;
@@ -948,7 +1391,11 @@ export class NepalGameEngine {
       }
     }
 
-    this.playerVy -= 24 * dt;
+    if (this.isGliding) {
+      this.playerVy = Math.max(-2.1, this.playerVy - 5.2 * dt);
+    } else {
+      this.playerVy -= 24 * dt;
+    }
     this.playerY += this.playerVy * dt;
 
     if (this.playerY <= groundY) {
@@ -959,19 +1406,27 @@ export class NepalGameEngine {
       this.playerY = groundY;
       this.playerVy = 0;
       this.grounded = true;
+      this.isGliding = false;
+    }
+
+    // Subtle dynamic FOV surge when sprinting or gliding
+    if (!this.photoMode) {
+      const targetFov = this.isGliding ? 60 : sprinting && speed > 10 ? 56 : 52;
+      if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, dt * 6);
+        this.camera.updateProjectionMatrix();
+      }
     }
 
     this.squash = THREE.MathUtils.lerp(this.squash, 0, 1 - Math.exp(-12 * dt));
     this.playerRig.group.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.group.rotation.y = this.playerHeading;
-    this.playerRig.updateAnimation(dt, speed, sprinting, this.grounded, this.squash);
-
-    // Modulate alpine wind loudness with player elevation
-    this.audio.setElevationWind((this.playerY - 1.5) / 14);
+    this.playerRig.updateAnimation(dt, speed, sprinting, this.grounded, this.isGliding, this.squash);
+    this.audio.setElevationWind((this.playerY - 1.5) / 14, this.isGliding);
   }
 
   private updateInteractions(): void {
-    // 1. Auto-discover Landmarks when entering their radius
+    // 1. Landmarks
     for (const lm of LANDMARKS) {
       if (this.discoveredLandmarks.has(lm.id)) continue;
       if (Math.hypot(this.playerX - lm.x, this.playerZ - lm.z) < lm.radius) {
@@ -986,10 +1441,10 @@ export class NepalGameEngine {
       }
     }
 
-    // 2. Auto-collect golden butter-lamp Relics within comfortable reach
+    // 2. Relics
     for (const r of this.world.relics) {
       if (r.collected) continue;
-      if (Math.hypot(this.playerX - r.def.x, this.playerZ - r.def.z) < 2.25) {
+      if (Math.hypot(this.playerX - r.def.x, this.playerZ - r.def.z) < 2.35) {
         r.collected = true;
         r.group.visible = false;
         this.collectedRelics.add(r.def.id);
@@ -1002,9 +1457,65 @@ export class NepalGameEngine {
       }
     }
 
-    // 3. Nearest interactive E prompt (Prayer Wheels, Braziers, Cultural Guides)
+    if (this.inBoat) {
+      this.nearbyAction = {
+        key: 'E',
+        label: 'Step Ashore',
+        sublabel: Math.hypot(this.world.playerBoat.x - LAKE_CENTER.x, this.world.playerBoat.z - LAKE_CENTER.z) < ISLAND_RADIUS + 4.8 ? 'Tal Barahi Island Temple' : 'Phewa Dock',
+        kind: 'boat',
+        exec: () => this.disembarkBoat(),
+      };
+      return;
+    }
+
     let best: typeof this.nearbyAction = null;
-    let bestDist = 4.2;
+    let bestDist = 4.6;
+
+    // Rowboat boarding near Phewa dock OR island shore
+    const b = this.world.playerBoat;
+    const dBoat = Math.hypot(this.playerX - b.x, this.playerZ - b.z);
+    if (dBoat < 6.8 || Math.hypot(this.playerX + 56, this.playerZ) < 4.5) {
+      bestDist = 3.0;
+      best = {
+        key: 'E',
+        label: 'Board Rowboat',
+        sublabel: 'Sail Phewa Lake to Tal Barahi Island',
+        kind: 'boat',
+        exec: () => {
+          this.inBoat = true;
+          this.playerRig.setFirstPerson(false);
+          this.audio.playPaddleSplash();
+          this.pushToast('Phewa Lake Dunga', 'Row across the water', 'Use W/S to row and A/D to steer toward the island temple.');
+          this.emitSnapshot();
+        },
+      };
+    }
+
+    // Bagh-Chal traditional board game station
+    const dBagh = Math.hypot(this.playerX - BAGH_CHAL_POS.x, this.playerZ - BAGH_CHAL_POS.z);
+    if (dBagh < bestDist) {
+      bestDist = dBagh;
+      best = {
+        key: 'E',
+        label: 'Play Bagh-Chal',
+        sublabel: 'Traditional Nepali Tigers & Goats game',
+        kind: 'baghchal',
+        exec: () => this.onOpenMiniGame('baghchal'),
+      };
+    }
+
+    // Madal folk drum rhythm ceremony station
+    const dMadal = Math.hypot(this.playerX - MADAL_DRUM_POS.x, this.playerZ - MADAL_DRUM_POS.z);
+    if (dMadal < bestDist) {
+      bestDist = dMadal;
+      best = {
+        key: 'E',
+        label: 'Play Madal Drum',
+        sublabel: 'Durbar Square rhythm ceremony',
+        kind: 'madal',
+        exec: () => this.onOpenMiniGame('madal'),
+      };
+    }
 
     for (const wb of this.world.wheelBanks) {
       const d = Math.hypot(this.playerX - wb.def.x, this.playerZ - wb.def.z);
@@ -1014,6 +1525,7 @@ export class NepalGameEngine {
           key: 'E',
           label: wb.spun ? 'Spin Wheels Again' : 'Spin Prayer Wheels',
           sublabel: wb.def.label,
+          kind: 'interact',
           exec: () => {
             wb.angularVelocity = 11.5;
             this.audio.playPrayerWheelSpin();
@@ -1032,22 +1544,23 @@ export class NepalGameEngine {
       }
     }
 
-    for (const b of this.world.braziers) {
-      if (b.lit) continue;
-      const d = Math.hypot(this.playerX - b.def.x, this.playerZ - b.def.z);
+    for (const bz of this.world.braziers) {
+      if (bz.lit) continue;
+      const d = Math.hypot(this.playerX - bz.def.x, this.playerZ - bz.def.z);
       if (d < bestDist) {
         bestDist = d;
         best = {
           key: 'E',
           label: 'Light Brazier',
-          sublabel: b.def.label,
+          sublabel: bz.def.label,
+          kind: 'interact',
           exec: () => {
-            b.lit = true;
-            this.litBraziers.add(b.def.id);
+            bz.lit = true;
+            this.litBraziers.add(bz.def.id);
             this.audio.playBrazierIgnite();
             this.shakeTime = 0.1;
-            this.particles.burst(b.def.x, b.group.position.y + 1.4, b.def.z, 30, 0xff9a2e, 4.0, -1.2, 0.95);
-            this.pushToast('Flame Kindled', b.def.label, `${this.litBraziers.size} of ${TOTAL_TARGETS.braziers} courtyard braziers lit.`);
+            this.particles.burst(bz.def.x, bz.group.position.y + 1.4, bz.def.z, 30, 0xff9a2e, 4.0, -1.2, 0.95);
+            this.pushToast('Flame Kindled', bz.def.label, `${this.litBraziers.size} of ${TOTAL_TARGETS.braziers} braziers lit.`);
             this.checkCompletion();
             this.saveProgress();
             this.emitSnapshot();
@@ -1064,6 +1577,7 @@ export class NepalGameEngine {
           key: 'E',
           label: `Speak with ${g.def.name}`,
           sublabel: g.def.role,
+          kind: 'interact',
           exec: () => {
             this.greetedGuides.add(g.def.id);
             this.audio.playRelicChime();
@@ -1085,10 +1599,11 @@ export class NepalGameEngine {
 
   private checkCompletion(): void {
     if (this.completed) return;
-    const allLandmarks = this.discoveredLandmarks.size >= TOTAL_TARGETS.landmarks;
-    const allRelics = this.collectedRelics.size >= TOTAL_TARGETS.relics;
-    const allBraziers = this.litBraziers.size >= TOTAL_TARGETS.braziers;
-    if (allLandmarks && allRelics && allBraziers) {
+    if (
+      this.discoveredLandmarks.size >= TOTAL_TARGETS.landmarks &&
+      this.collectedRelics.size >= TOTAL_TARGETS.relics &&
+      this.litBraziers.size >= TOTAL_TARGETS.braziers
+    ) {
       this.completed = true;
       this.mode = 'victory';
       this.audio.playVictoryChord();
@@ -1097,42 +1612,43 @@ export class NepalGameEngine {
   }
 
   private updateFollowCamera(dt: number): void {
+    if (this.cameraView === 'first' && !this.inBoat && this.mode === 'playing') {
+      this.camera.position.set(this.playerX, this.playerY + 1.82, this.playerZ);
+      _lookGoal.set(
+        this.playerX - Math.sin(this.cameraYaw) * Math.cos(this.cameraPitch) * 14,
+        this.playerY + 1.82 - Math.sin(this.cameraPitch) * 14,
+        this.playerZ - Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch) * 14,
+      );
+      this.camera.lookAt(_lookGoal);
+      return;
+    }
+
     const k = 1 - Math.exp(-8.5 * dt);
-    const hor = Math.cos(this.cameraPitch) * this.cameraDist;
-    const ver = Math.sin(this.cameraPitch) * this.cameraDist;
+    const dist = this.inBoat ? this.cameraDist + 2.5 : this.cameraDist;
+    const hor = Math.cos(this.cameraPitch) * dist;
+    const ver = Math.sin(this.cameraPitch) * dist;
 
     _camGoal.set(
       this.playerX + Math.sin(this.cameraYaw) * hor,
       this.playerY + 2.2 + ver,
       this.playerZ + Math.cos(this.cameraYaw) * hor,
     );
-    // Keep camera smoothly above terrain surface
     const camGround = walkableHeightAt(_camGoal.x, _camGoal.z);
-    if (_camGoal.y < camGround + 1.4) {
-      _camGoal.y = camGround + 1.4;
-    }
+    if (_camGoal.y < camGround + 1.4) _camGoal.y = camGround + 1.4;
 
     this.camera.position.lerp(_camGoal, k);
-
-    // Subtle decaying impact camera shake on discoveries / ignition
     if (this.shakeTime > 0) {
       this.shakeTime = Math.max(0, this.shakeTime - dt);
       const amp = this.shakeTime * 0.9;
       this.camera.position.x += (Math.random() - 0.5) * amp;
       this.camera.position.y += (Math.random() - 0.5) * amp;
     }
-
     _lookGoal.set(this.playerX, this.playerY + 1.9, this.playerZ);
     this.camera.lookAt(_lookGoal);
   }
 
   private pushToast(kicker: string, title: string, body: string): void {
-    this.activeToast = {
-      id: this.toastIdCounter++,
-      kicker,
-      title,
-      body,
-    };
+    this.activeToast = { id: this.toastIdCounter++, kicker, title, body };
     this.toastTimer = 4.6;
   }
 
@@ -1142,14 +1658,26 @@ export class NepalGameEngine {
       this.collectedRelics.size * 100 +
       this.spunWheels.size * 75 +
       this.litBraziers.size * 150 +
-      this.greetedGuides.size * 80
+      this.greetedGuides.size * 80 +
+      (this.wonBaghChal ? 350 : 0) +
+      Math.min(600, Math.floor(this.madalBestScore / 10) * 15) +
+      this.postcardsTaken * 40
     );
   }
 
   private emitSnapshot(): void {
+    const score = this.computeScore();
     this.onSnapshot({
       mode: this.mode,
       timeOfDay: this.timeOfDay,
+      autoCycle: this.autoCycle,
+      weather: this.weather,
+      cameraView: this.cameraView,
+      pointerLocked: this.pointerLocked,
+      photoMode: this.photoMode,
+      photoFov: this.photoFov,
+      inBoat: this.inBoat,
+      isGliding: this.isGliding,
       muted: this.audio.isMuted(),
       elapsedSeconds: this.elapsedSeconds,
       playerX: this.playerX,
@@ -1164,9 +1692,18 @@ export class NepalGameEngine {
       spunWheels: Array.from(this.spunWheels),
       litBraziers: Array.from(this.litBraziers),
       greetedGuides: Array.from(this.greetedGuides),
-      score: this.computeScore(),
+      wonBaghChal: this.wonBaghChal,
+      madalBestScore: this.madalBestScore,
+      postcardsTaken: this.postcardsTaken,
+      score,
+      rankTitle: getHeritageRank(score),
       nearbyPrompt: this.nearbyAction
-        ? { key: this.nearbyAction.key, label: this.nearbyAction.label, sublabel: this.nearbyAction.sublabel }
+        ? {
+            key: this.nearbyAction.key,
+            label: this.nearbyAction.label,
+            sublabel: this.nearbyAction.sublabel,
+            kind: this.nearbyAction.kind,
+          }
         : null,
       activeToast: this.activeToast,
       activeDialog: this.activeDialog,
@@ -1178,6 +1715,7 @@ export class NepalGameEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.exitPointerLock();
     this.unbindEvents();
     this.world.dispose();
     this.particles.dispose();

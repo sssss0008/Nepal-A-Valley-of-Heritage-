@@ -6,24 +6,39 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  Camera,
   ChevronDown,
   ChevronUp,
+  CloudRain,
+  Drum,
+  Eye,
+  Gamepad2,
+  Grid,
   Pause,
   Play,
   RotateCcw,
+  Smartphone,
   Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { BaghChalModal } from './components/BaghChalModal';
 import { Compass } from './components/Compass';
 import { JournalModal } from './components/JournalModal';
+import { MadalModal } from './components/MadalModal';
+import { MobileControls } from './components/MobileControls';
+import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { TitleScreen } from './components/TitleScreen';
 import {
   TIME_LABELS,
   TIME_ORDER,
   TOTAL_TARGETS,
+  WEATHER_LABELS,
+  WEATHER_ORDER,
+  type ActiveMiniGame,
   type GameSnapshot,
   type TimeOfDay,
+  type WeatherType,
 } from './game/data';
 import { NepalGameEngine } from './game/engine';
 
@@ -39,15 +54,27 @@ export default function App() {
   const engineRef = useRef<NepalGameEngine | null>(null);
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
   const [journalOpen, setJournalOpen] = useState(false);
+  const [miniGame, setMiniGame] = useState<ActiveMiniGame>('none');
+  const [gamesMenuOpen, setGamesMenuOpen] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [touchVisible, setTouchVisible] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  });
 
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
 
-    const engine = new NepalGameEngine(el, (nextSnap) => {
-      setSnap(nextSnap);
-    });
+    const engine = new NepalGameEngine(
+      el,
+      (nextSnap) => setSnap(nextSnap),
+      (game) => {
+        setGamesMenuOpen(false);
+        setJournalOpen(false);
+        setMiniGame(game);
+      },
+    );
     engineRef.current = engine;
 
     return () => {
@@ -56,37 +83,49 @@ export default function App() {
     };
   }, []);
 
-  // Sync modal state to engine so player doesn't move while reading the journal
+  // Sync modal state to engine so player doesn't move or pause behind modals
   useEffect(() => {
-    engineRef.current?.setModalOpen(journalOpen);
-  }, [journalOpen]);
+    engineRef.current?.setModalOpen(journalOpen || miniGame !== 'none');
+  }, [journalOpen, miniGame]);
 
-  // Global keyboard toggles for Journal (J), HUD collapse (H), and Escape closing Journal
+  // Global keyboard toggles for Journal (J), HUD collapse (H), and Escape closing modals
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (snap?.mode === 'title') return;
-      if (e.code === 'KeyJ' && !e.repeat) {
+      if (e.code === 'KeyJ' && !e.repeat && !snap?.photoMode) {
+        setMiniGame('none');
+        setGamesMenuOpen(false);
         setJournalOpen((open) => !open);
-      } else if (e.code === 'Escape' && journalOpen && !e.repeat) {
-        setJournalOpen(false);
-      } else if (e.code === 'KeyH' && !e.repeat) {
+      } else if (e.code === 'Escape' && !e.repeat) {
+        if (miniGame !== 'none') {
+          setMiniGame('none');
+        } else if (journalOpen) {
+          setJournalOpen(false);
+        } else if (gamesMenuOpen) {
+          setGamesMenuOpen(false);
+        }
+      } else if (e.code === 'KeyH' && !e.repeat && !snap?.photoMode) {
         setDockCollapsed((c) => !c);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [snap?.mode, journalOpen]);
+  }, [snap?.mode, snap?.photoMode, journalOpen, miniGame, gamesMenuOpen]);
 
   const hasSavedProgress =
     !!snap &&
     (snap.discoveredLandmarks.length > 0 ||
       snap.collectedRelics.length > 0 ||
       snap.spunWheels.length > 0 ||
-      snap.litBraziers.length > 0);
+      snap.litBraziers.length > 0 ||
+      snap.wonBaghChal ||
+      snap.madalBestScore > 0);
+
+  const showGameplayHud = snap && snap.mode !== 'title' && !snap.photoMode;
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#12100e]">
-      {/* Isolated WebGL Canvas Container (never re-rendered by HUD state changes) */}
+      {/* Isolated WebGL Canvas Container */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
       {/* Title Screen */}
@@ -98,12 +137,24 @@ export default function App() {
         />
       )}
 
+      {/* Photo Mode Studio Overlay */}
+      {snap && snap.photoMode && (
+        <PhotoModeOverlay
+          snapshot={snap}
+          onClose={() => engineRef.current?.togglePhotoMode()}
+          onSetTime={(t: TimeOfDay) => engineRef.current?.setTimeOfDay(t)}
+          onSetWeather={(w: WeatherType) => engineRef.current?.setWeather(w)}
+          onSetFov={(fov: number) => engineRef.current?.setPhotoFov(fov)}
+          onCapture={(caption: string) => engineRef.current?.downloadPostcard(caption)}
+        />
+      )}
+
       {/* Active Playing Minimal HUD (>85% unobstructed center, zero backdrop-filter) */}
-      {snap && snap.mode !== 'title' && (
+      {showGameplayHud && (
         <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 md:p-5">
           {/* Top Perimeter Row */}
           <div className="flex items-start justify-between gap-4">
-            {/* Top-Left: Quiet Unboxed Region & Pilgrimage Progress */}
+            {/* Top-Left: Region & Pilgrimage Counters */}
             <div className="space-y-1">
               <div
                 className="text-lg md:text-xl font-semibold tracking-wide text-[#f4ede1]"
@@ -115,7 +166,7 @@ export default function App() {
                 {snap.currentRegion}
               </div>
               <div
-                className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-[#f4ede1]/85"
+                className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-[#f4ede1]/85"
                 style={{ textShadow: '0 1px 6px rgba(0,0,0,0.75)' }}
               >
                 <span>
@@ -134,6 +185,15 @@ export default function App() {
                   Braziers {snap.litBraziers.length}/{TOTAL_TARGETS.braziers}
                 </span>
               </div>
+              {(snap.inBoat || snap.isGliding || snap.pointerLocked) && (
+                <div className="text-[11px] font-mono text-[#f2be49]" style={{ textShadow: '0 1px 6px rgba(0,0,0,0.85)' }}>
+                  {snap.inBoat
+                    ? 'Rowboat · W/S row · A/D steer · E shore'
+                    : snap.isGliding
+                      ? 'Paragliding · Release Space to descend'
+                      : 'Look Locked · Press L or Esc to release'}
+                </div>
+              )}
             </div>
 
             {/* Top-Center: Non-blocking Landmark / Offering Toast */}
@@ -141,7 +201,7 @@ export default function App() {
               {snap.activeToast && (
                 <div
                   key={snap.activeToast.id}
-                  className="max-w-md px-5 py-2.5 bg-[#15120f]/82 border border-[#d99b26]/45 rounded text-center shadow-lg"
+                  className="max-w-md px-5 py-2.5 bg-[#15120f]/86 border border-[#d99b26]/45 rounded text-center shadow-lg"
                 >
                   <div className="text-[10px] font-mono tracking-[0.18em] uppercase text-[#f2be49]">
                     {snap.activeToast.kicker}
@@ -165,7 +225,7 @@ export default function App() {
 
           {/* Mobile-only toast */}
           {snap.activeToast && (
-            <div className="md:hidden self-center mt-2 px-4 py-2 bg-[#15120f]/85 border border-[#d99b26]/45 rounded text-center max-w-[90vw]">
+            <div className="md:hidden self-center mt-2 px-4 py-2 bg-[#15120f]/88 border border-[#d99b26]/45 rounded text-center max-w-[90vw]">
               <div className="text-[10px] font-mono uppercase tracking-wider text-[#f2be49]">
                 {snap.activeToast.kicker}
               </div>
@@ -173,11 +233,11 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom Area: Guide Dialog / Interact Prompt / Collapsible Bottom Control Dock */}
-          <div className="flex flex-col items-center gap-3">
+          {/* Bottom Area: Guide Dialog / Interact Prompt / Collapsible Control Dock */}
+          <div className="flex flex-col items-center gap-2.5">
             {/* Guide Dialogue Panel */}
             {snap.activeDialog && (
-              <div className="w-full max-w-xl px-5 py-4 bg-[#15120f]/90 border border-[#d99b26]/50 rounded shadow-2xl pointer-events-auto">
+              <div className="w-full max-w-xl px-5 py-4 bg-[#15120f]/92 border border-[#d99b26]/50 rounded shadow-2xl pointer-events-auto">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="text-[11px] font-mono text-[#f2be49]">
@@ -205,11 +265,11 @@ export default function App() {
             )}
 
             {/* Context Interact Prompt (E) */}
-            {!snap.activeDialog && snap.nearbyPrompt && snap.mode === 'playing' && (
+            {!snap.activeDialog && snap.nearbyPrompt && snap.mode === 'playing' && miniGame === 'none' && !journalOpen && (
               <button
                 type="button"
                 onClick={() => engineRef.current?.triggerInteract()}
-                className="pointer-events-auto flex items-center gap-3 px-4 py-2 bg-[#15120f]/86 border border-[#f2be49]/60 rounded shadow-lg hover:bg-[#241d17] transition-colors cursor-pointer"
+                className="pointer-events-auto flex items-center gap-3 px-4 py-2 bg-[#15120f]/88 border border-[#f2be49]/65 rounded shadow-lg hover:bg-[#241d17] transition-colors cursor-pointer"
               >
                 <span className="w-6 h-6 flex items-center justify-center bg-[#b4232d] text-[#f4ede1] text-xs font-mono font-semibold rounded-sm">
                   {snap.nearbyPrompt.key}
@@ -227,12 +287,50 @@ export default function App() {
               </button>
             )}
 
-            {/* Collapsible Bottom Control Dock (Cinema / Zen Toggle) */}
+            {/* Quick Activities Mini-Menu */}
+            {gamesMenuOpen && !dockCollapsed && (
+              <div className="pointer-events-auto flex items-center gap-2 px-3 py-2 bg-[#15120f]/92 border border-[#d99b26]/45 rounded shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesMenuOpen(false);
+                    setMiniGame('baghchal');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#2a1f16] hover:bg-[#b4232d] text-[#f4ede1] border border-[#f2be49]/35 rounded-sm cursor-pointer"
+                >
+                  <Grid className="w-3.5 h-3.5 text-[#f2be49]" />
+                  Bagh-Chal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesMenuOpen(false);
+                    setMiniGame('madal');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#2a1f16] hover:bg-[#b4232d] text-[#f4ede1] border border-[#f2be49]/35 rounded-sm cursor-pointer"
+                >
+                  <Drum className="w-3.5 h-3.5 text-[#f2be49]" />
+                  Madal Drum
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesMenuOpen(false);
+                    engineRef.current?.teleportToLandmark('phewa-dock');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#2a1f16] hover:bg-[#285675] text-[#f4ede1] border border-[#f2be49]/35 rounded-sm cursor-pointer"
+                >
+                  Phewa Boat
+                </button>
+              </div>
+            )}
+
+            {/* Collapsible Bottom Control Dock */}
             <div className="flex flex-col items-center pointer-events-auto">
               <button
                 type="button"
                 onClick={() => setDockCollapsed((c) => !c)}
-                className="inline-flex items-center gap-1 px-3 py-1 text-[10px] font-mono text-[#f4ede1]/75 hover:text-[#f4ede1] bg-[#15120f]/75 border border-b-0 border-[#f4ede1]/15 rounded-t transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-0.5 text-[10px] font-mono text-[#f4ede1]/75 hover:text-[#f4ede1] bg-[#15120f]/78 border border-b-0 border-[#f4ede1]/15 rounded-t transition-colors cursor-pointer"
                 aria-label={dockCollapsed ? 'Show controls' : 'Hide controls'}
               >
                 {dockCollapsed ? (
@@ -247,34 +345,95 @@ export default function App() {
               </button>
 
               {!dockCollapsed && (
-                <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-2 bg-[#15120f]/84 border border-[#d99b26]/30 rounded shadow-xl max-w-[94vw]">
-                  {/* Time of Day Segmented Switcher */}
-                  <div className="flex items-center gap-1 pr-2 border-r border-[#f4ede1]/12">
+                <div className="flex flex-wrap items-center justify-center gap-1.5 px-3 py-1.5 bg-[#15120f]/86 border border-[#d99b26]/30 rounded shadow-xl max-w-[96vw]">
+                  {/* Time of Day + Auto Cycle */}
+                  <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#f4ede1]/12">
                     <Sun className="w-3.5 h-3.5 text-[#f2be49] mr-0.5" aria-hidden="true" />
-                    {TIME_ORDER.map((tod: TimeOfDay) => {
-                      const active = snap.timeOfDay === tod;
-                      return (
-                        <button
-                          key={tod}
-                          type="button"
-                          onClick={() => engineRef.current?.setTimeOfDay(tod)}
-                          className={`px-2.5 py-1 text-[11px] font-medium rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'bg-[#b4232d] text-[#f4ede1]'
-                              : 'text-[#f4ede1]/70 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10'
-                          }`}
-                        >
-                          {TIME_LABELS[tod]}
-                        </button>
-                      );
-                    })}
+                    {TIME_ORDER.map((tod: TimeOfDay) => (
+                      <button
+                        key={tod}
+                        type="button"
+                        onClick={() => engineRef.current?.setTimeOfDay(tod)}
+                        className={`px-2 py-1 text-[10px] font-medium rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
+                          snap.timeOfDay === tod
+                            ? 'bg-[#b4232d] text-[#f4ede1]'
+                            : 'text-[#f4ede1]/70 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10'
+                        }`}
+                      >
+                        {TIME_LABELS[tod]}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.toggleAutoCycle()}
+                      title="Toggle automatic day/night cycle"
+                      className={`px-2 py-1 text-[10px] font-mono rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
+                        snap.autoCycle
+                          ? 'bg-[#d99b26] text-[#15120f] font-semibold'
+                          : 'text-[#f4ede1]/65 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10'
+                      }`}
+                    >
+                      Auto
+                    </button>
+                  </div>
+
+                  {/* Weather Switcher */}
+                  <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#f4ede1]/12">
+                    <CloudRain className="w-3.5 h-3.5 text-[#93c5fd] mr-0.5" aria-hidden="true" />
+                    {WEATHER_ORDER.map((w: WeatherType) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => engineRef.current?.setWeather(w)}
+                        className={`px-2 py-1 text-[10px] font-medium rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
+                          snap.weather === w
+                            ? 'bg-[#285675] text-[#f4ede1]'
+                            : 'text-[#f4ede1]/70 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10'
+                        }`}
+                      >
+                        {WEATHER_LABELS[w]}
+                      </button>
+                    ))}
                   </div>
 
                   {/* Action Controls */}
                   <button
                     type="button"
+                    onClick={() => engineRef.current?.toggleCameraView()}
+                    title="Toggle 1st/3rd person view (C)"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-[#f2be49]" />
+                    {snap.cameraView === 'first' ? '1P' : '3P'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.togglePhotoMode()}
+                    title="Open Photo Mode (P)"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-[#f2be49]" />
+                    Photo
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setGamesMenuOpen((o) => !o)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-sm whitespace-nowrap cursor-pointer ${
+                      gamesMenuOpen
+                        ? 'bg-[#d99b26] text-[#15120f]'
+                        : 'text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10'
+                    }`}
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5" />
+                    Games
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setJournalOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
                   >
                     <BookOpen className="w-3.5 h-3.5 text-[#f2be49]" />
                     Journal
@@ -282,16 +441,28 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => setTouchVisible((v) => !v)}
+                    title="Toggle on-screen touch controls"
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-sm whitespace-nowrap cursor-pointer ${
+                      touchVisible
+                        ? 'bg-[#f4ede1]/18 text-[#f2be49]'
+                        : 'text-[#f4ede1]/70 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10'
+                    }`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => engineRef.current?.toggleMute()}
                     aria-label={snap.muted ? 'Unmute audio' : 'Mute audio'}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
                   >
                     {snap.muted ? (
                       <VolumeX className="w-3.5 h-3.5 text-[#f4ede1]/60" />
                     ) : (
                       <Volume2 className="w-3.5 h-3.5 text-[#f2be49]" />
                     )}
-                    {snap.muted ? 'Muted' : 'Sound'}
                   </button>
 
                   <button
@@ -301,16 +472,13 @@ export default function App() {
                         ? engineRef.current?.resumeGame()
                         : engineRef.current?.pauseGame()
                     }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm transition-colors whitespace-nowrap cursor-pointer"
+                    aria-label={snap.mode === 'paused' ? 'Resume game' : 'Pause game'}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
                   >
                     {snap.mode === 'paused' ? (
-                      <>
-                        <Play className="w-3.5 h-3.5 text-[#f2be49]" /> Resume
-                      </>
+                      <Play className="w-3.5 h-3.5 text-[#f2be49]" />
                     ) : (
-                      <>
-                        <Pause className="w-3.5 h-3.5 text-[#f2be49]" /> Pause
-                      </>
+                      <Pause className="w-3.5 h-3.5 text-[#f2be49]" />
                     )}
                   </button>
                 </div>
@@ -318,6 +486,37 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* On-Screen Mobile Touch Joystick & Actions */}
+      {showGameplayHud && touchVisible && snap.mode === 'playing' && !journalOpen && miniGame === 'none' && (
+        <MobileControls
+          inBoat={snap.inBoat}
+          onMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}
+          onJump={() => engineRef.current?.triggerJump()}
+          onSprint={(active) => engineRef.current?.setVirtualSprint(active)}
+          onGlide={(active) => engineRef.current?.setVirtualGlide(active)}
+          onInteract={() => engineRef.current?.triggerInteract()}
+        />
+      )}
+
+      {/* Bagh-Chal Board Game Modal */}
+      {miniGame === 'baghchal' && (
+        <BaghChalModal
+          onClose={() => setMiniGame('none')}
+          onWin={() => engineRef.current?.recordBaghChalWin()}
+          onTap={(capture) => engineRef.current?.audio.playBoardTap(capture)}
+        />
+      )}
+
+      {/* Madal Folk Drum Rhythm Modal */}
+      {snap && miniGame === 'madal' && (
+        <MadalModal
+          bestScore={snap.madalBestScore}
+          onClose={() => setMiniGame('none')}
+          onFinish={(score) => engineRef.current?.recordMadalScore(score)}
+          onDrum={(head) => engineRef.current?.audio.playMadal(head)}
+        />
       )}
 
       {/* Heritage Journal Modal */}
@@ -329,11 +528,19 @@ export default function App() {
             setJournalOpen(false);
             engineRef.current?.teleportToLandmark(id);
           }}
+          onOpenMiniGame={(game) => {
+            setJournalOpen(false);
+            setMiniGame(game);
+          }}
+          onOpenPhotoMode={() => {
+            setJournalOpen(false);
+            engineRef.current?.togglePhotoMode();
+          }}
         />
       )}
 
       {/* Pause Modal */}
-      {snap && snap.mode === 'paused' && !journalOpen && (
+      {snap && snap.mode === 'paused' && !journalOpen && miniGame === 'none' && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#0d0a08]/68 pointer-events-auto"
           role="dialog"
@@ -351,7 +558,7 @@ export default function App() {
               Valley Rest
             </h2>
             <p className="mt-2 text-xs font-mono tabular-nums text-[#f4ede1]/65">
-              Time {formatClock(snap.elapsedSeconds)} · Score {snap.score.toLocaleString()}
+              {snap.rankTitle} · {formatClock(snap.elapsedSeconds)} · {snap.score.toLocaleString()} pts
             </p>
 
             <div className="mt-6 flex flex-col gap-2.5">

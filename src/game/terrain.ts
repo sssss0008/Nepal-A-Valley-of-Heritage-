@@ -1,15 +1,22 @@
 /**
- * Deterministic procedural terrain & height math for the Nepal Valley open world.
- * All structures, props, paths, and player physics query this single source of truth
- * so every asset sits flush on the ground with zero floating or clipping.
+ * Deterministic procedural terrain & height math for the expanded Nepal Valley open world.
+ * Includes Durbar Square, Asan Market, Stupa Hill, Lumbini Lotus Pond, Pokhara Phewa Lake
+ * with Tal Barahi Island, Patan Terraces, Chitwan Jungle Reserve, Upper Mustang Canyon,
+ * and Sagarmatha Pass — all sharing this single ground-truth height function.
  */
 
-export const VALLEY_PLAYABLE_RADIUS = 104;
-export const TERRAIN_SIZE = 340;
+export const VALLEY_PLAYABLE_RADIUS = 132;
+export const TERRAIN_SIZE = 400;
 export const RIVER_WATER_Y = 0.85;
 export const POND_WATER_Y = 1.25;
 export const POND_CENTER = { x: -36, z: 42 };
 export const POND_RADIUS = 8.8;
+
+// Pokhara Phewa Lake & central Tal Barahi Island
+export const LAKE_CENTER = { x: -74, z: 0 };
+export const LAKE_RADIUS = 18.2;
+export const LAKE_WATER_Y = 1.05;
+export const ISLAND_RADIUS = 6.2;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -24,7 +31,6 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-// Fast smooth pseudo-noise using layered sine hashes
 function hash2(x: number, z: number): number {
   const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
   return s - Math.floor(s);
@@ -68,8 +74,8 @@ export function riverHalfWidth(z: number): number {
 export interface BridgeDef {
   x: number;
   z: number;
-  width: number; // along X
-  depth: number; // along Z
+  width: number;
+  depth: number;
   deckY: number;
   archHeight: number;
 }
@@ -98,20 +104,20 @@ export function terrainHeightAt(x: number, z: number): number {
   let h = 1.9 + (fbm(x * 0.018 + 3.1, z * 0.018 + 1.7, 4) - 0.5) * 2.4;
 
   // Rise subtly toward northern mountain foothills
-  const northSlope = smoothstep(-10, -95, z);
+  const northSlope = smoothstep(-10, -108, z);
   h += northSlope * 6.5;
 
   // Subtle rise on far east hillsides for rice terrace drama
-  const eastHill = smoothstep(26, 78, x);
+  const eastHill = smoothstep(26, 76, x) * (1 - smoothstep(22, 46, z));
   h += eastHill * 3.8;
 
   // Quantize mild terrace steps in the Patan agricultural zone
-  if (x > 26 && x < 72 && z > -24 && z < 44) {
+  if (x > 26 && x < 72 && z > -24 && z < 38) {
     const terraceBlend =
       smoothstep(26, 33, x) *
       (1 - smoothstep(64, 72, x)) *
       smoothstep(-24, -15, z) *
-      (1 - smoothstep(35, 44, z));
+      (1 - smoothstep(30, 38, z));
     const stepSize = 1.15;
     const stepped = Math.round(h / stepSize) * stepSize;
     h = lerp(h, stepped, terraceBlend * 0.62);
@@ -123,12 +129,16 @@ export function terrainHeightAt(x: number, z: number): number {
   const dDurbar = Math.hypot(x - 0, z - 22);
   h = lerp(h, 2.0, 1 - smoothstep(18, 33, dDurbar));
 
-  // 2. Swayambhu / Boudha Great Stupa Hill
+  // 2. Asan Heritage Market Bazaar (directly South of Durbar Square)
+  const dAsan = Math.hypot(x + 2, z - 58);
+  h = lerp(h, 1.95, 1 - smoothstep(14, 24, dAsan));
+
+  // 3. Swayambhu / Boudha Great Stupa Hill
   const dStupa = Math.hypot(x + 44, z + 26);
   const stupaHill = 1 - smoothstep(17, 36, dStupa);
   h = lerp(h, 8.8, stupaHill);
 
-  // Smooth ramp up from SE trail toward Stupa Hill (playable walking path)
+  // Smooth ramp up from SE trail toward Stupa Hill
   const rampT = clamp((-(x + 28) * 0.72 + -(z + 8) * 0.69) / 21, 0, 1);
   const rampPerp = Math.abs(-(x + 28) * 0.69 + (z + 8) * 0.72);
   if (rampT > 0 && rampT < 1 && rampPerp < 5.5) {
@@ -137,7 +147,7 @@ export function terrainHeightAt(x: number, z: number): number {
     h = lerp(h, rampY, blend * 0.88);
   }
 
-  // 3. Lumbini Lotus Peace Garden & reflecting pond
+  // 4. Lumbini Lotus Peace Garden & reflecting pond
   const dLumbini = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
   h = lerp(h, 1.72, 1 - smoothstep(16, 26, dLumbini));
   if (dLumbini < POND_RADIUS + 2.5) {
@@ -145,15 +155,48 @@ export function terrainHeightAt(x: number, z: number): number {
     h = lerp(h, 0.45, pondCarve);
   }
 
-  // 4. Patan Village Hamlet Courtyard
+  // 5. Pokhara Phewa Lake basin & central Tal Barahi Island
+  const dLake = Math.hypot(x - LAKE_CENTER.x, z - LAKE_CENTER.z);
+  if (dLake < LAKE_RADIUS + 11) {
+    const shoreFlat = 1 - smoothstep(LAKE_RADIUS + 1.2, LAKE_RADIUS + 11, dLake);
+    h = lerp(h, 1.85, shoreFlat);
+    if (dLake < LAKE_RADIUS + 2.0) {
+      const basinCarve = 1 - smoothstep(LAKE_RADIUS - 3.5, LAKE_RADIUS + 1.6, dLake);
+      h = lerp(h, -0.35, basinCarve);
+    }
+    if (dLake < ISLAND_RADIUS + 2.2) {
+      const islandRise = 1 - smoothstep(ISLAND_RADIUS - 1.6, ISLAND_RADIUS + 2.1, dLake);
+      h = lerp(h, 1.9, islandRise);
+    }
+  }
+
+  // 6. Patan Village Hamlet Courtyard
   const dPatan = Math.hypot(x - 48, z - 10);
   h = lerp(h, 3.25, 1 - smoothstep(10, 19, dPatan));
 
-  // 5. Bhaktapur Hilltop Pottery Shrine
+  // 7. Chitwan Subtropical Rhino Sanctuary (SE flat lush Terai meadow)
+  const dChitwan = Math.hypot(x - 78, z - 48);
+  h = lerp(h, 1.65, 1 - smoothstep(21, 34, dChitwan));
+
+  // 8. Bhaktapur Hilltop Pottery Shrine
   const dShrine = Math.hypot(x - 46, z + 38);
   h = lerp(h, 5.4, 1 - smoothstep(10, 20, dShrine));
 
-  // 6. Sagarmatha Lookout Base Camp Ridge
+  // 9. Upper Mustang Red Canyon Plateau (NW elevated desert shelf)
+  const dMustang = Math.hypot(x + 58, z + 80);
+  h = lerp(h, 9.6, 1 - smoothstep(17, 30, dMustang));
+
+  // Gentle trail climbing from Stupa NW to Upper Mustang
+  const mTrailX = lerp(-44, -58, smoothstep(-32, -74, z));
+  if (z < -30 && z > -78) {
+    const md = Math.abs(x - mTrailX);
+    if (md < 6.5) {
+      const mb = (1 - smoothstep(2.4, 6.5, md)) * smoothstep(-30, -40, z) * (1 - smoothstep(-68, -78, z));
+      h = lerp(h, lerp(8.8, 9.6, smoothstep(-34, -74, z)), mb * 0.72);
+    }
+  }
+
+  // 10. Sagarmatha Lookout Base Camp Ridge
   const dCamp = Math.hypot(x - 8, z + 68);
   h = lerp(h, 11.4, 1 - smoothstep(13, 27, dCamp));
 
@@ -172,19 +215,18 @@ export function terrainHeightAt(x: number, z: number): number {
   const distRiver = Math.abs(x - rx);
   const rw = riverHalfWidth(z);
   const riverMask = 1 - smoothstep(rw - 1.4, rw + 4.4, distRiver);
-  // River bed lies gently below RIVER_WATER_Y
   const riverFloor = -0.35 + (fbm(x * 0.09, z * 0.09, 2) - 0.5) * 0.25;
-  if (riverMask > 0 && dStupa > 20 && dCamp > 20) {
+  if (riverMask > 0 && dStupa > 20 && dCamp > 20 && dMustang > 20) {
     h = lerp(h, riverFloor, riverMask);
   }
 
-  // Natural outer valley ridge bowl beyond playable zone (no floating box walls!)
+  // Natural outer valley ridge bowl beyond playable zone
   const distCenter = Math.hypot(x, z * 0.96);
-  if (distCenter > 88) {
-    const ring = smoothstep(88, 165, distCenter);
-    const ridgeNoise = fbm(x * 0.025 + 11.2, z * 0.025 + 4.7, 4);
-    const dirNorthBoost = 1 + smoothstep(-20, -140, z) * 1.15;
-    h += Math.pow(ring, 1.5) * (24 + ridgeNoise * 42) * dirNorthBoost;
+  if (distCenter > 118) {
+    const ring = smoothstep(118, 198, distCenter);
+    const ridgeNoise = fbm(x * 0.024 + 11.2, z * 0.024 + 4.7, 4);
+    const dirNorthBoost = 1 + smoothstep(-25, -165, z) * 1.15;
+    h += Math.pow(ring, 1.5) * (24 + ridgeNoise * 44) * dirNorthBoost;
   }
 
   return h;
@@ -204,17 +246,33 @@ export function isOnBridge(x: number, z: number): boolean {
   return getBridgeSurfaceY(x, z) !== null;
 }
 
+export function isInPhewaLake(x: number, z: number): boolean {
+  const d = Math.hypot(x - LAKE_CENTER.x, z - LAKE_CENTER.z);
+  return d < LAKE_RADIUS - 0.8 && d > ISLAND_RADIUS + 0.3;
+}
+
 export function isNearPath(x: number, z: number): boolean {
   // South Durbar main approach & plaza ring
   if (Math.hypot(x, z - 22) < 15.5) return true;
-  if (Math.abs(x) < 3.4 && z > 18 && z < 44) return true;
+  // Path south straight into Asan Heritage Market
+  if (Math.abs(x + 0.5) < 3.8 && z >= 20 && z <= 64) return true;
+  if (Math.hypot(x + 2, z - 58) < 13.5) return true;
   // Path from Durbar to Bridge 1 & Patan
   if (Math.abs(z - (8 + (22 - 8) * smoothstep(24, 2, x))) < 2.8 && x > -2 && x < 48) return true;
+  // Path from Patan SE to Chitwan Jungle Reserve
+  const dChitwanLine = Math.abs((x - 48) * 0.78 - (z - 12) * 0.62);
+  if (dChitwanLine < 3.0 && x >= 44 && x <= 78 && z >= 10 && z <= 50) return true;
   // Path from Durbar to Lumbini Garden
   if (Math.abs(z - (26 + (-x) * 0.42)) < 2.7 && x <= 0 && x >= -32) return true;
+  // Path from Lumbini NW to Phewa Lake Dock
+  if (Math.abs(x + 48) < 2.8 && z >= -2 && z <= 42) return true;
   // Path from Durbar NW to Stupa Hill
   const dStupaLine = Math.abs((x + 6) * 0.65 + (z - 14) * 0.76);
   if (dStupaLine < 3.0 && x < 0 && x > -42 && z < 20 && z > -24) return true;
+  // Path from Stupa Hill west to Phewa Lake Dock
+  if (Math.abs(z + 2 + (x + 54) * 0.8) < 2.6 && x >= -56 && x <= -38 && z >= -26 && z <= 4) return true;
+  // Trail from Stupa Hill NW to Upper Mustang
+  if (z <= -28 && z >= -78 && Math.abs(x - lerp(-44, -58, smoothstep(-32, -74, z))) < 2.8) return true;
   // North mountain pass trail
   const trailX = 6 + Math.sin(z * 0.06) * 5;
   if (Math.abs(x - trailX) < 2.6 && z <= 12 && z >= -68) return true;
@@ -233,21 +291,27 @@ export function getTerrainSurface(x: number, z: number): SurfaceType {
   const y = terrainHeightAt(x, z);
   const dPond = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
   if (dPond < POND_RADIUS - 0.5 && y < POND_WATER_Y + 0.05) return 'water';
+  if (isInPhewaLake(x, z) && y < LAKE_WATER_Y + 0.08) return 'water';
   if (Math.abs(x - riverCenterX(z)) < riverHalfWidth(z) && y < RIVER_WATER_Y + 0.08) return 'water';
   if (Math.hypot(x, z - 22) < 15.2) return 'stone';
+  if (Math.hypot(x + 2, z - 58) < 12.5) return 'stone';
   if (Math.hypot(x + 44, z + 26) < 15.8) return 'stone';
   if (isNearPath(x, z)) return 'dirt';
-  if (y > 19) return 'snow';
+  if (y > 22) return 'snow';
   return 'grass';
 }
 
 export function getRegionName(x: number, z: number): string {
-  if (Math.hypot(x + 44, z + 26) < 27) return 'Stupa Hill';
-  if (Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z) < 25) return 'Lotus Sanctuary';
+  if (Math.hypot(x + 58, z + 80) < 28) return 'Upper Mustang';
+  if (Math.hypot(x - LAKE_CENTER.x, z - LAKE_CENTER.z) < 27) return 'Pokhara Phewa';
+  if (Math.hypot(x - 78, z - 48) < 28) return 'Chitwan Jungle';
+  if (Math.hypot(x + 2, z - 58) < 19) return 'Asan Market';
+  if (Math.hypot(x + 44, z + 26) < 25) return 'Stupa Hill';
+  if (Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z) < 23) return 'Lotus Sanctuary';
   if (Math.hypot(x - 8, z + 68) < 25) return 'Sagarmatha Pass';
   if (Math.hypot(x - 46, z + 38) < 22) return 'East Overlook';
   if (Math.hypot(x - 48, z - 10) < 24) return 'Patan Terraces';
-  if (Math.hypot(x, z - 22) < 28) return 'Durbar Square';
+  if (Math.hypot(x, z - 22) < 25) return 'Durbar Square';
   if (x > 16 && z > -40 && z < 40) return 'Bagmati Riverbank';
   return 'Kathmandu Valley';
 }

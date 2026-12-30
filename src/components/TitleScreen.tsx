@@ -75,7 +75,7 @@ export function TitleScreen({ hasSavedProgress, onStart, onNewJourney }: TitleSc
         </h1>
 
         <p className="mt-3 text-sm md:text-base text-[#f4ede1]/85 max-w-md leading-relaxed">
-          Roam sacred Durbar courtyards, turn bronze prayer wheels on Stupa Hill, cross arched timber bridges, and gaze upon the soaring Himalayan snow peaks.
+          Explore Durbar Square, Asan Bazaar, Phewa Lake’s island temple, Chitwan’s rhino grove, Upper Mustang’s sky-cave monastery, and soaring Himalayan peaks.
         </p>
 
         <div className="mt-6 flex flex-wrap items-center gap-4">
@@ -100,7 +100,7 @@ export function TitleScreen({ hasSavedProgress, onStart, onNewJourney }: TitleSc
 
         {/* Single flat genre-matched control hint line */}
         <p className="mt-5 text-[11px] font-mono text-[#f4ede1]/70 tracking-wide">
-          WASD Move · Mouse Drag Look · Space Jump · Shift Sprint · E Interact · T Time · J Journal · Esc Pause
+          WASD Move · Hold Space Glide · E Interact/Boat · C 1P/3P · L Lock Look · P Photo · V Weather · T Sky · J Journal
         </p>
       </div>
     </div>

@@ -12,6 +12,10 @@ export interface ProceduralTextureSet {
   waterRippleMap: THREE.CanvasTexture;
   contactShadowMap: THREE.CanvasTexture;
   glowSpriteMap: THREE.CanvasTexture;
+  rangoliMap: THREE.CanvasTexture;
+  mustangCliffMap: THREE.CanvasTexture;
+  mustangMonasteryMap: THREE.CanvasTexture;
+  marketStripes: THREE.CanvasTexture[];
   prayerFlagMaps: THREE.CanvasTexture[];
   dispose: () => void;
 }
@@ -43,7 +47,6 @@ function finalizeTexture(
   return tex;
 }
 
-// Deterministic pseudo-random helper so textures always look intentional
 function seededRand(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
@@ -83,7 +86,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const blu = Math.round(35 + v * 18);
       bCtx.fillStyle = `rgb(${red},${grn},${blu})`;
       bCtx.fillRect(bx, by, cw - 4, rh - 4);
-      // subtle sun-baked glaze variation
       bCtx.fillStyle = `rgba(255, 220, 180, ${randBrick() * 0.09})`;
       bCtx.fillRect(bx, by, cw - 4, (rh - 4) * 0.4);
       const bv = Math.round(160 + randBrick() * 75);
@@ -94,7 +96,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const brickMap = track(finalizeTexture(bCan, maxAnisotropy, true, 2, 2));
   const brickBump = track(finalizeTexture(bbCan, maxAnisotropy, false, 2, 2));
 
-  // 2. Carved Dark Sal-Wood Lattice / Newari Window motif
+  // 2. Carved Dark Sal-Wood Lattice
   const [wCan, wCtx] = makeCanvas(512, 512);
   wCtx.fillStyle = '#3a2216';
   wCtx.fillRect(0, 0, 512, 512);
@@ -104,19 +106,16 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     wCtx.fillStyle = `rgba(${25 + randWood() * 35},${12 + randWood() * 18},${8 + randWood() * 10},0.35)`;
     wCtx.fillRect(0, y, 512, 2 + randWood() * 4);
   }
-  // Carved horizontal cornices
   for (let y = 0; y < 512; y += 128) {
     wCtx.fillStyle = '#5a3520';
     wCtx.fillRect(0, y, 512, 16);
     wCtx.fillStyle = '#24130a';
     wCtx.fillRect(0, y + 16, 512, 6);
-    // Dentil carvings
     for (let x = 8; x < 512; x += 28) {
       wCtx.fillStyle = '#70442a';
       wCtx.fillRect(x, y + 22, 14, 14);
     }
   }
-  // Lattice diamond window pattern
   wCtx.strokeStyle = '#633b24';
   wCtx.lineWidth = 6;
   for (let i = -512; i < 1024; i += 64) {
@@ -152,7 +151,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       fCtx.strokeRect(c * fcw + off + 3, r * frh + 3, fcw - 6, frh - 6);
     }
   }
-  // Faint mossy crevices
   for (let i = 0; i < 40; i++) {
     fCtx.fillStyle = `rgba(76, 94, 52, ${0.15 + randStone() * 0.18})`;
     fCtx.beginPath();
@@ -161,56 +159,46 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const flagstoneMap = track(finalizeTexture(fCan, maxAnisotropy, true, 5, 5));
 
-  // 4. Pagoda Terracotta / Slate Roof Tiles
+  // 4. Pagoda Terracotta Roof Tiles
   const [rtCan, rtCtx] = makeCanvas(512, 512);
   rtCtx.fillStyle = '#3f221b';
   rtCtx.fillRect(0, 0, 512, 512);
   const randTile = seededRand(404);
-  const tileW = 32;
-  const tileH = 42;
-  for (let y = 0; y < 512; y += tileH) {
-    for (let x = 0; x < 512; x += tileW) {
+  for (let y = 0; y < 512; y += 42) {
+    for (let x = 0; x < 512; x += 32) {
       const v = randTile();
       rtCtx.fillStyle = `rgb(${98 + v * 46}, ${42 + v * 20}, ${30 + v * 14})`;
-      rtCtx.fillRect(x + 2, y + 2, tileW - 4, tileH - 6);
+      rtCtx.fillRect(x + 2, y + 2, 28, 36);
       rtCtx.fillStyle = 'rgba(20, 10, 8, 0.38)';
-      rtCtx.fillRect(x, y + tileH - 5, tileW, 5);
+      rtCtx.fillRect(x, y + 37, 32, 5);
     }
   }
   const roofTileMap = track(finalizeTexture(rtCan, maxAnisotropy, true, 4, 2));
 
-  // 5. Swayambhu / Boudha Harmika — Wisdom Eyes of Buddha (iconic Nepal heritage!)
+  // 5. Swayambhu / Boudha Harmika — Wisdom Eyes of Buddha
   const [hCan, hCtx] = makeCanvas(512, 512);
-  // Warm gilded brass background
   const hGrad = hCtx.createLinearGradient(0, 0, 0, 512);
   hGrad.addColorStop(0, '#e8b948');
   hGrad.addColorStop(0.55, '#dfa430');
   hGrad.addColorStop(1, '#c88920');
   hCtx.fillStyle = hGrad;
   hCtx.fillRect(0, 0, 512, 512);
-
-  // Decorative crimson & lapis border along top & bottom
   hCtx.fillStyle = '#8b1e24';
   hCtx.fillRect(0, 0, 512, 42);
   hCtx.fillRect(0, 470, 512, 42);
   hCtx.fillStyle = '#244b7a';
   hCtx.fillRect(0, 42, 512, 14);
   hCtx.fillRect(0, 456, 512, 14);
-
-  // Garland dots along top border
   hCtx.fillStyle = '#f8d264';
   for (let x = 24; x < 512; x += 36) {
     hCtx.beginPath();
     hCtx.arc(x, 21, 7, 0, Math.PI * 2);
     hCtx.fill();
   }
-
-  // Draw Left & Right Wisdom Eyes
   const drawEye = (cx: number, cy: number, flip: number) => {
     hCtx.save();
     hCtx.translate(cx, cy);
     hCtx.scale(flip, 1);
-    // White sclera
     hCtx.fillStyle = '#faf5ea';
     hCtx.strokeStyle = '#18141a';
     hCtx.lineWidth = 10;
@@ -221,24 +209,18 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     hCtx.closePath();
     hCtx.fill();
     hCtx.stroke();
-
-    // Deep blue iris
     hCtx.fillStyle = '#1d3c66';
     hCtx.beginPath();
     hCtx.arc(-4, -2, 22, 0, Math.PI * 2);
     hCtx.fill();
-    // Pupil
     hCtx.fillStyle = '#0e0c10';
     hCtx.beginPath();
     hCtx.arc(-4, -2, 10, 0, Math.PI * 2);
     hCtx.fill();
-    // Tiny highlight
     hCtx.fillStyle = '#ffffff';
     hCtx.beginPath();
     hCtx.arc(-10, -8, 4, 0, Math.PI * 2);
     hCtx.fill();
-
-    // Expressive sweeping eyebrow
     hCtx.strokeStyle = '#18141a';
     hCtx.lineWidth = 14;
     hCtx.lineCap = 'round';
@@ -250,8 +232,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   };
   drawEye(152, 210, 1);
   drawEye(360, 210, -1);
-
-  // Third eye (Urna) — crimson circle with gold halo
   hCtx.fillStyle = '#a81c22';
   hCtx.strokeStyle = '#18141a';
   hCtx.lineWidth = 6;
@@ -263,8 +243,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   hCtx.beginPath();
   hCtx.arc(256, 134, 8, 0, Math.PI * 2);
   hCtx.fill();
-
-  // Iconic Nepali numeral १ (ek / unity) nose symbol
   hCtx.strokeStyle = '#18141a';
   hCtx.lineWidth = 15;
   hCtx.lineCap = 'round';
@@ -274,12 +252,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   hCtx.quadraticCurveTo(286, 360, 232, 404);
   hCtx.quadraticCurveTo(205, 424, 222, 434);
   hCtx.stroke();
-
   const harmikaEyesMap = track(finalizeTexture(hCan, maxAnisotropy, true, 1, 1));
   harmikaEyesMap.wrapS = THREE.ClampToEdgeWrapping;
   harmikaEyesMap.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 6. Stupa Limewashed White Plaster with subtle saffron dripping petal pattern
+  // 6. Stupa Limewashed White Plaster
   const [stCan, stCtx] = makeCanvas(512, 512);
   stCtx.fillStyle = '#f3eee4';
   stCtx.fillRect(0, 0, 512, 512);
@@ -289,7 +266,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     stCtx.fillStyle = `rgba(${shade},${shade - 4},${shade - 12},0.35)`;
     stCtx.fillRect(randStupa() * 512, randStupa() * 512, 8 + randStupa() * 18, 8 + randStupa() * 18);
   }
-  // Sacred saffron rain scallops near upper dome rim
   stCtx.fillStyle = 'rgba(222, 158, 34, 0.78)';
   for (let x = 0; x < 512; x += 64) {
     stCtx.beginPath();
@@ -321,7 +297,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const dhakaTopiMap = track(finalizeTexture(dhCan, maxAnisotropy, true, 2, 1));
 
-  // 8. Water ripple subtle normal/albedo pattern
+  // 8. Water ripple pattern
   const [waCan, waCtx] = makeCanvas(256, 256);
   waCtx.fillStyle = '#2d7b8c';
   waCtx.fillRect(0, 0, 256, 256);
@@ -349,7 +325,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   contactShadowMap.wrapS = THREE.ClampToEdgeWrapping;
   contactShadowMap.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 10. Soft warm glow sprite for lanterns & relic halos
+  // 10. Soft warm glow sprite
   const [glCan, glCtx] = makeCanvas(128, 128);
   const glGrad = glCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
   glGrad.addColorStop(0, 'rgba(255, 246, 200, 1)');
@@ -362,7 +338,104 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   glowSpriteMap.wrapS = THREE.ClampToEdgeWrapping;
   glowSpriteMap.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 11. Five-color Tibetan/Nepali Prayer Flag maps (Lung ta)
+  // 11. Tihar Festival Rangoli / Mandala Floor Design
+  const [rgCan, rgCtx] = makeCanvas(512, 512);
+  rgCtx.clearRect(0, 0, 512, 512);
+  const rcx = 256;
+  const rcy = 256;
+  // Outer marigold petal ring
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    rgCtx.save();
+    rgCtx.translate(rcx + Math.cos(a) * 182, rcy + Math.sin(a) * 182);
+    rgCtx.rotate(a);
+    rgCtx.fillStyle = i % 2 === 0 ? '#f08c18' : '#b4232d';
+    rgCtx.beginPath();
+    rgCtx.ellipse(0, 0, 44, 24, 0, 0, Math.PI * 2);
+    rgCtx.fill();
+    rgCtx.restore();
+  }
+  rgCtx.fillStyle = '#e8b948';
+  rgCtx.beginPath();
+  rgCtx.arc(rcx, rcy, 152, 0, Math.PI * 2);
+  rgCtx.fill();
+  rgCtx.fillStyle = '#8b1e24';
+  rgCtx.beginPath();
+  rgCtx.arc(rcx, rcy, 122, 0, Math.PI * 2);
+  rgCtx.fill();
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    rgCtx.save();
+    rgCtx.translate(rcx + Math.cos(a) * 78, rcy + Math.sin(a) * 78);
+    rgCtx.rotate(a);
+    rgCtx.fillStyle = i % 2 === 0 ? '#f4ede1' : '#f2be49';
+    rgCtx.beginPath();
+    rgCtx.moveTo(42, 0);
+    rgCtx.lineTo(0, 18);
+    rgCtx.lineTo(-22, 0);
+    rgCtx.lineTo(0, -18);
+    rgCtx.closePath();
+    rgCtx.fill();
+    rgCtx.restore();
+  }
+  rgCtx.fillStyle = '#244b7a';
+  rgCtx.beginPath();
+  rgCtx.arc(rcx, rcy, 38, 0, Math.PI * 2);
+  rgCtx.fill();
+  rgCtx.fillStyle = '#f2be49';
+  rgCtx.beginPath();
+  rgCtx.arc(rcx, rcy, 18, 0, Math.PI * 2);
+  rgCtx.fill();
+  const rangoliMap = track(finalizeTexture(rgCan, maxAnisotropy, true, 1, 1));
+  rangoliMap.wrapS = THREE.ClampToEdgeWrapping;
+  rangoliMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 12. Upper Mustang Red Sandstone Stratified Cliffs
+  const [mcCan, mcCtx] = makeCanvas(512, 512);
+  mcCtx.fillStyle = '#a85337';
+  mcCtx.fillRect(0, 0, 512, 512);
+  const randMC = seededRand(707);
+  const bands = ['#9b482e', '#ba6846', '#7d3924', '#c98055', '#8a4630'];
+  for (let y = 0; y < 512; y += 16) {
+    mcCtx.fillStyle = bands[Math.floor(randMC() * bands.length)];
+    mcCtx.fillRect(0, y, 512, 16 + randMC() * 14);
+  }
+  for (let i = 0; i < 65; i++) {
+    mcCtx.fillStyle = 'rgba(42, 18, 12, 0.25)';
+    mcCtx.fillRect(randMC() * 512, randMC() * 512, 4 + randMC() * 6, 40 + randMC() * 80);
+  }
+  const mustangCliffMap = track(finalizeTexture(mcCan, maxAnisotropy, true, 2, 2));
+
+  // 13. Upper Mustang Monastery Vertical Ochre/White/Grey Stripes
+  const [mmCan, mmCtx] = makeCanvas(512, 512);
+  const stripeW = 512 / 10;
+  for (let i = 0; i < 10; i++) {
+    mmCtx.fillStyle = i % 3 === 0 ? '#7d1c1c' : i % 3 === 1 ? '#ebe4d6' : '#3a3432';
+    mmCtx.fillRect(i * stripeW, 0, stripeW + 1, 512);
+  }
+  // White horizontal band cornice
+  mmCtx.fillStyle = '#d99b26';
+  mmCtx.fillRect(0, 0, 512, 28);
+  mmCtx.fillRect(0, 484, 512, 28);
+  const mustangMonasteryMap = track(finalizeTexture(mmCan, maxAnisotropy, true, 2, 1));
+
+  // 14. Asan Market Cloth Canopy Stripe Textures
+  const marketPairs: [string, string][] = [
+    ['#a6222a', '#f2e8d5'],
+    ['#d9931c', '#691b1e'],
+    ['#21527d', '#e8d7b8'],
+    ['#276e4a', '#f0c451'],
+  ];
+  const marketStripes = marketPairs.map(([c1, c2]) => {
+    const [mCan, mCtx] = makeCanvas(256, 256);
+    for (let x = 0; x < 256; x += 32) {
+      mCtx.fillStyle = (x / 32) % 2 === 0 ? c1 : c2;
+      mCtx.fillRect(x, 0, 32, 256);
+    }
+    return track(finalizeTexture(mCan, maxAnisotropy, true, 1, 1));
+  });
+
+  // 15. Five-color Tibetan/Nepali Prayer Flag maps
   const flagColors = ['#2662a8', '#f2eee4', '#bf2c2a', '#2c824c', '#e6b228'];
   const prayerFlagMaps = flagColors.map((bg, idx) => {
     const [pfCan, pfCtx] = makeCanvas(128, 128);
@@ -372,7 +445,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     pfCtx.strokeStyle = ink;
     pfCtx.lineWidth = 3;
     pfCtx.strokeRect(10, 10, 108, 108);
-    // Decorative woodblock mantra lines
     pfCtx.fillStyle = ink;
     for (let y = 26; y < 104; y += 14) {
       pfCtx.fillRect(22, y, 84, 3);
@@ -396,6 +468,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     waterRippleMap,
     contactShadowMap,
     glowSpriteMap,
+    rangoliMap,
+    mustangCliffMap,
+    mustangMonasteryMap,
+    marketStripes,
     prayerFlagMaps,
     dispose: () => {
       all.forEach((t) => t.dispose());
