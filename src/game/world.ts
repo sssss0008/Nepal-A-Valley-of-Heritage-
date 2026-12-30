@@ -3,7 +3,9 @@ import {
   BAGH_CHAL_POS,
   BRAZIERS,
   GUIDE_NPCS,
+  KITE_POS,
   MADAL_DRUM_POS,
+  POTTERY_POS,
   PRAYER_WHEEL_BANKS,
   RELICS,
   type BrazierDef,
@@ -186,6 +188,11 @@ export interface WorldRefs {
   snowPoints: THREE.Points;
   fireflyPoints: THREE.Points;
   grassMesh: THREE.InstancedMesh | null;
+  waterfallMats: THREE.MeshBasicMaterial[];
+  rapidFoamMeshes: THREE.Mesh[];
+  cloudGroups: THREE.Group[];
+  kiteDisplayGroup: THREE.Group;
+  potteryWheelDisk: THREE.Mesh;
   dispose: () => void;
 }
 
@@ -1175,6 +1182,257 @@ export function buildNepalWorld(mats: MaterialPalette): WorldRefs {
   const fireflyPoints = buildWeatherPoints(95, 120, 9, 0xffe066, 0.65, 0);
   root.add(rainPoints, snowPoints, fireflyPoints);
 
+  // 20. Cascading Himalayan Waterfalls (animated foam texture + splash mist)
+  const makeWaterfallTex = () => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 128, 0);
+    grad.addColorStop(0, 'rgba(180,228,248,0.18)');
+    grad.addColorStop(0.25, 'rgba(225,244,255,0.85)');
+    grad.addColorStop(0.5, 'rgba(130,205,235,0.68)');
+    grad.addColorStop(0.75, 'rgba(235,248,255,0.88)');
+    grad.addColorStop(1, 'rgba(180,228,248,0.18)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 256);
+    for (let i = 0; i < 42; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${0.25 + (i % 4) * 0.14})`;
+      const x = ((i * 37) % 108) + 8;
+      const y = (i * 53) % 256;
+      ctx.fillRect(x, y, 4 + (i % 6), 34 + (i % 42));
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 2);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+
+  const waterfallMats: THREE.MeshBasicMaterial[] = [];
+  const waterfallSites = [
+    // Northern River Gorge Waterfall feeding the glacial river
+    { x: riverCenterX(-84), z: -88, h: 28, w: 10.5, rotY: 0 },
+    // Western Phewa Lake Cliff Waterfall
+    { x: LAKE_CENTER.x - LAKE_RADIUS - 3, z: -9, h: 20, w: 7.5, rotY: Math.PI / 2 - 0.25 },
+  ];
+  waterfallSites.forEach((wf) => {
+    const tex = makeWaterfallTex();
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity: 0.86,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    waterfallMats.push(mat);
+
+    const wGroup = new THREE.Group();
+    const rockBack = new THREE.Mesh(
+      new THREE.CylinderGeometry(wf.w * 0.72, wf.w * 1.15, wf.h + 4, 8),
+      mats.stone,
+    );
+    rockBack.position.set(0, wf.h * 0.5 - 2, -2.5);
+    rockBack.scale.set(1.3, 1, 0.72);
+    wGroup.add(rockBack);
+
+    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(wf.w, wf.h, 4, 8), mat);
+    sheet.position.set(0, wf.h * 0.5, 0.9);
+    sheet.rotation.x = 0.08;
+    wGroup.add(sheet);
+
+    const crest = new THREE.Mesh(
+      new THREE.PlaneGeometry(wf.w * 1.08, 2.2),
+      new THREE.MeshBasicMaterial({ color: 0xeef8ff, transparent: true, opacity: 0.72, depthWrite: false }),
+    );
+    crest.rotation.x = -Math.PI / 2;
+    crest.position.set(0, wf.h - 0.2, 0.1);
+    wGroup.add(crest);
+
+    for (let m = 0; m < 4; m++) {
+      const mist = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: mats.textures.glowSpriteMap,
+          color: 0xdff2ff,
+          transparent: true,
+          opacity: 0.36,
+          depthWrite: false,
+        }),
+      );
+      mist.position.set((m - 1.5) * (wf.w * 0.24), 1.6 + (m % 2) * 0.9, 2.2);
+      mist.scale.set(6.5, 4.2, 1);
+      wGroup.add(mist);
+    }
+
+    wGroup.position.set(wf.x, RIVER_WATER_Y - 0.3, wf.z);
+    wGroup.rotation.y = wf.rotY;
+    root.add(wGroup);
+  });
+
+  // 21. River Rapids Foam Streaks drifting down the valley river
+  const rapidFoamMeshes: THREE.Mesh[] = [];
+  const foamMat = new THREE.MeshBasicMaterial({
+    color: 0xf0f9ff,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 34; i++) {
+    const rz = -76 + (i / 34) * 155;
+    const rx = riverCenterX(rz) + (randLamp() - 0.5) * (riverHalfWidth(rz) * 1.25);
+    const streak = new THREE.Mesh(new THREE.PlaneGeometry(0.55 + randLamp() * 0.75, 2.4 + randLamp() * 2.2), foamMat);
+    streak.rotation.x = -Math.PI / 2;
+    streak.position.set(rx, RIVER_WATER_Y + 0.04, rz);
+    streak.userData.laneOffset = (randLamp() - 0.5) * 0.95;
+    streak.userData.zPos = rz;
+    streak.userData.spd = 3.2 + randLamp() * 2.2;
+    root.add(streak);
+    rapidFoamMeshes.push(streak);
+  }
+
+  // 22. Drifting Mountain Cloud Banks wrapping the Himalayan skyline
+  const cloudGroups: THREE.Group[] = [];
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: 0xf7f5f0,
+    roughness: 1,
+    metalness: 0,
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 16; i++) {
+    const cg = new THREE.Group();
+    const puffs = 3 + (i % 3);
+    for (let p = 0; p < puffs; p++) {
+      const r = 6.5 + randLamp() * 5.5;
+      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), cloudMat);
+      puff.scale.set(1.8, 0.58, 1.15);
+      puff.position.set((p - puffs * 0.5) * 7.5, (p % 2) * 1.4, (randLamp() - 0.5) * 4);
+      cg.add(puff);
+    }
+    const cx = (randLamp() - 0.5) * 260;
+    const cy = 40 + randLamp() * 34;
+    const cz = -155 + randLamp() * 220;
+    cg.position.set(cx, cy, cz);
+    cg.userData.speed = 1.4 + randLamp() * 1.8;
+    cg.userData.baseY = cy;
+    cg.userData.phase = randLamp() * Math.PI * 2;
+    root.add(cg);
+    cloudGroups.push(cg);
+  }
+
+  // 23. Changa Chet (Nepali Kite Flying) Stand near Durbar Square meadow
+  const kiteStand = new THREE.Group();
+  const ksBase = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 1.8), mats.stone);
+  ksBase.position.y = 0.11;
+  kiteStand.add(ksBase);
+  [-0.95, 0.95].forEach((px) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.2, 8), mats.woodDark);
+    post.position.set(px, 1.1, -0.5);
+    post.castShadow = true;
+    kiteStand.add(post);
+  });
+  const crossbar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 6), mats.woodDark);
+  crossbar.rotation.z = Math.PI / 2;
+  crossbar.position.set(0, 2.05, -0.5);
+  kiteStand.add(crossbar);
+  // Spool (Lattai)
+  const lattai = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.52, 10), mats.brassGold);
+  lattai.rotation.z = Math.PI / 2;
+  lattai.position.set(0, 0.55, 0.25);
+  kiteStand.add(lattai);
+
+  const kiteDisplayGroup = new THREE.Group();
+  const kitePalette = [0xc92a35, 0xf2be49, 0x2563eb, 0x16a34a];
+  kitePalette.forEach((col, i) => {
+    const kMesh = new THREE.Group();
+    const diamond = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 0.9),
+      new THREE.MeshStandardMaterial({ color: col, side: THREE.DoubleSide, roughness: 0.7 }),
+    );
+    diamond.rotation.z = Math.PI / 4;
+    kMesh.add(diamond);
+    const tail = new THREE.Mesh(
+      new THREE.ConeGeometry(0.18, 0.65, 4),
+      new THREE.MeshStandardMaterial({ color: 0xf4ede1, side: THREE.DoubleSide }),
+    );
+    tail.position.y = -0.8;
+    kMesh.add(tail);
+    kMesh.position.set((i - 1.5) * 1.4, 5.2 + (i % 2) * 1.8, -0.5 + (i % 2) * 0.7);
+    kiteDisplayGroup.add(kMesh);
+  });
+  kiteStand.add(kiteDisplayGroup);
+  const kiteHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: mats.textures.glowSpriteMap,
+      color: 0xf2be49,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  kiteHalo.position.set(0, 1.4, 0);
+  kiteHalo.scale.set(2.4, 2.4, 1);
+  kiteStand.add(kiteHalo);
+  kiteStand.position.set(KITE_POS.x, terrainHeightAt(KITE_POS.x, KITE_POS.z), KITE_POS.z);
+  root.add(kiteStand);
+  addCollider(KITE_POS.x, KITE_POS.z, 1.15);
+
+  // 24. Bhaktapur Clay Pottery Wheel Station near East Overlook
+  const potteryGroup = new THREE.Group();
+  const potPlinth = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.9, 0.28, 12), mats.stone);
+  potPlinth.position.y = 0.14;
+  potteryGroup.add(potPlinth);
+  const wheelPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.55, 0.56, 10), mats.woodDark);
+  wheelPedestal.position.y = 0.48;
+  potteryGroup.add(wheelPedestal);
+  const potteryWheelDisk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.86, 0.86, 0.12, 20),
+    new THREE.MeshStandardMaterial({ color: 0x6b5848, roughness: 0.85 }),
+  );
+  potteryWheelDisk.position.y = 0.8;
+  const wetClay = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.34, 0.52, 16),
+    new THREE.MeshStandardMaterial({ color: 0x9c5534, roughness: 0.55 }),
+  );
+  wetClay.position.y = 0.3;
+  potteryWheelDisk.add(wetClay);
+  potteryGroup.add(potteryWheelDisk);
+  // Drying terracotta gagri pots surrounding the wheel
+  [
+    [-1.15, 0.55, 0.3],
+    [1.1, 0.4, 0.26],
+    [0.85, -0.95, 0.34],
+    [-0.95, -0.85, 0.24],
+  ].forEach(([px, pz, r]) => {
+    const pot = new THREE.Mesh(
+      new THREE.SphereGeometry(r, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xb05832, roughness: 0.78 }),
+    );
+    pot.scale.set(1, 1.15, 1);
+    pot.position.set(px, 0.28 + r * 0.9, pz);
+    pot.castShadow = true;
+    potteryGroup.add(pot);
+  });
+  const potHalo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: mats.textures.glowSpriteMap,
+      color: 0xf2a349,
+      transparent: true,
+      opacity: 0.4,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  potHalo.position.set(0, 1.4, 0);
+  potHalo.scale.set(2.4, 2.4, 1);
+  potteryGroup.add(potHalo);
+  potteryGroup.position.set(POTTERY_POS.x, terrainHeightAt(POTTERY_POS.x, POTTERY_POS.z), POTTERY_POS.z);
+  root.add(potteryGroup);
+  addCollider(POTTERY_POS.x, POTTERY_POS.z, 1.25);
+
   const dispose = () => {
     root.traverse((obj) => {
       const m = obj as THREE.Mesh;
@@ -1207,6 +1465,11 @@ export function buildNepalWorld(mats: MaterialPalette): WorldRefs {
     snowPoints,
     fireflyPoints,
     grassMesh,
+    waterfallMats,
+    rapidFoamMeshes,
+    cloudGroups,
+    kiteDisplayGroup,
+    potteryWheelDisk,
     dispose,
   };
 }

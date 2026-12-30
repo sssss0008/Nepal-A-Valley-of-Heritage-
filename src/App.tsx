@@ -13,30 +13,45 @@ import {
   Drum,
   Eye,
   Gamepad2,
+  Globe,
   Grid,
   Pause,
   Play,
   RotateCcw,
+  Settings,
   Smartphone,
+  Sparkles,
   Sun,
   Volume2,
   VolumeX,
+  Wind,
 } from 'lucide-react';
 import { BaghChalModal } from './components/BaghChalModal';
+import { ChangaChetModal } from './components/ChangaChetModal';
 import { Compass } from './components/Compass';
+import { FloatingLiveMap } from './components/FloatingLiveMap';
 import { JournalModal } from './components/JournalModal';
+import { LiveMapsAtlasModal } from './components/LiveMapsAtlasModal';
 import { MadalModal } from './components/MadalModal';
+import { MinimapRadar } from './components/MinimapRadar';
 import { MobileControls } from './components/MobileControls';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
+import { PotteryWheelModal } from './components/PotteryWheelModal';
+import { SettingsDrawer } from './components/SettingsDrawer';
 import { TitleScreen } from './components/TitleScreen';
 import {
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_SETTINGS,
+  QUESTS,
   TIME_LABELS,
   TIME_ORDER,
   TOTAL_TARGETS,
   WEATHER_LABELS,
   WEATHER_ORDER,
   type ActiveMiniGame,
+  type GameSettings,
   type GameSnapshot,
+  type KeyBindings,
   type TimeOfDay,
   type WeatherType,
 } from './game/data';
@@ -56,11 +71,23 @@ export default function App() {
   const [journalOpen, setJournalOpen] = useState(false);
   const [miniGame, setMiniGame] = useState<ActiveMiniGame>('none');
   const [gamesMenuOpen, setGamesMenuOpen] = useState(false);
+  const [liveMapOpen, setLiveMapOpen] = useState(false);
+  const [liveMapLandmarkId, setLiveMapLandmarkId] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<GameSettings>({ ...DEFAULT_SETTINGS });
+  const [keyBindings, setKeyBindings] = useState<KeyBindings>({ ...DEFAULT_KEY_BINDINGS });
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [touchVisible, setTouchVisible] = useState(() => {
     if (typeof window === 'undefined') return false;
     return window.matchMedia?.('(pointer: coarse)').matches ?? false;
   });
+
+  useEffect(() => {
+    const onQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -72,10 +99,13 @@ export default function App() {
       (game) => {
         setGamesMenuOpen(false);
         setJournalOpen(false);
+        setSettingsOpen(false);
         setMiniGame(game);
       },
     );
     engineRef.current = engine;
+    setSettings(engine.getSettings());
+    setKeyBindings(engine.getKeyBindings());
 
     return () => {
       engine.dispose();
@@ -85,32 +115,44 @@ export default function App() {
 
   // Sync modal state to engine so player doesn't move or pause behind modals
   useEffect(() => {
-    engineRef.current?.setModalOpen(journalOpen || miniGame !== 'none');
-  }, [journalOpen, miniGame]);
+    engineRef.current?.setModalOpen(journalOpen || miniGame !== 'none' || liveMapOpen || settingsOpen);
+  }, [journalOpen, miniGame, liveMapOpen, settingsOpen]);
 
-  // Global keyboard toggles for Journal (J), HUD collapse (H), and Escape closing modals
+  // Global keyboard toggles for Journal, Live Map, HUD collapse (H), and Escape closing modals
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (snap?.mode === 'title') return;
-      if (e.code === 'KeyJ' && !e.repeat && !snap?.photoMode) {
+      if (e.code === keyBindings.journal && !e.repeat && !snap?.photoMode) {
         setMiniGame('none');
         setGamesMenuOpen(false);
+        setLiveMapOpen(false);
+        setSettingsOpen(false);
         setJournalOpen((open) => !open);
+      } else if (e.code === keyBindings.liveMap && !e.repeat && !snap?.photoMode) {
+        setMiniGame('none');
+        setGamesMenuOpen(false);
+        setJournalOpen(false);
+        setSettingsOpen(false);
+        setLiveMapOpen((open) => !open);
       } else if (e.code === 'Escape' && !e.repeat) {
-        if (miniGame !== 'none') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (liveMapOpen) {
+          setLiveMapOpen(false);
+        } else if (miniGame !== 'none') {
           setMiniGame('none');
         } else if (journalOpen) {
           setJournalOpen(false);
         } else if (gamesMenuOpen) {
           setGamesMenuOpen(false);
         }
-      } else if (e.code === 'KeyH' && !e.repeat && !snap?.photoMode) {
+      } else if (e.code === 'KeyH' && !e.repeat && !snap?.photoMode && !liveMapOpen) {
         setDockCollapsed((c) => !c);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [snap?.mode, snap?.photoMode, journalOpen, miniGame, gamesMenuOpen]);
+  }, [snap?.mode, snap?.photoMode, journalOpen, miniGame, gamesMenuOpen, liveMapOpen, settingsOpen, keyBindings.journal, keyBindings.liveMap]);
 
   const hasSavedProgress =
     !!snap &&
@@ -125,6 +167,31 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#12100e]">
+      {/* Demo Key Quota Banner (sticky top z-50, never blocks full viewport) */}
+      {quotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center fixed top-0 inset-x-0 z-50 shadow-sm flex items-center justify-center gap-3">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+          <button
+            type="button"
+            onClick={() => setQuotaExceeded(false)}
+            className="text-amber-900/70 hover:text-amber-950 font-semibold cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Isolated WebGL Canvas Container */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
@@ -178,15 +245,23 @@ export default function App() {
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Wheels {snap.spunWheels.length}/{TOTAL_TARGETS.wheels}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Braziers {snap.litBraziers.length}/{TOTAL_TARGETS.braziers}
+                  Quests {snap.completedQuests.length}/{TOTAL_TARGETS.quests}
                 </span>
               </div>
+              {snap.activeQuestId && (() => {
+                const aq = QUESTS.find((q) => q.id === snap.activeQuestId);
+                if (!aq) return null;
+                return (
+                  <div
+                    className="max-w-xs text-[11px] text-[#f2be49]"
+                    style={{ textShadow: '0 1px 8px rgba(0,0,0,0.9)' }}
+                  >
+                    Ch.{aq.chapter}: {aq.title}
+                  </div>
+                );
+              })()}
               {(snap.inBoat || snap.isGliding || snap.pointerLocked) && (
-                <div className="text-[11px] font-mono text-[#f2be49]" style={{ textShadow: '0 1px 6px rgba(0,0,0,0.85)' }}>
+                <div className="text-[11px] font-mono text-[#93c5fd]" style={{ textShadow: '0 1px 6px rgba(0,0,0,0.85)' }}>
                   {snap.inBoat
                     ? 'Rowboat · W/S row · A/D steer · E shore'
                     : snap.isGliding
@@ -219,8 +294,12 @@ export default function App() {
               )}
             </div>
 
-            {/* Top-Right: Inline SVG Valley Compass */}
-            <Compass snapshot={snap} />
+            {/* Top-Right: Dynamic Corner Radar Minimap (or fallback Compass) */}
+            {settings.showRadarMinimap ? (
+              <MinimapRadar snapshot={snap} />
+            ) : (
+              <Compass snapshot={snap} />
+            )}
           </div>
 
           {/* Mobile-only toast */}
@@ -250,15 +329,30 @@ export default function App() {
                       {snap.activeDialog.name}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.dismissDialog()}
-                    className="px-3 py-1 text-xs font-medium bg-[#f4ede1]/10 hover:bg-[#f4ede1]/20 text-[#f4ede1] rounded transition-colors cursor-pointer"
-                  >
-                    Close
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {snap.activeDialog.nepaliSpeech && (
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.speakGuide(snap.activeDialog!.nepaliSpeech!)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-[#285675] hover:bg-[#336b91] text-[#f4ede1] rounded transition-colors cursor-pointer"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        Nepali Voice
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.dismissDialog()}
+                      className="px-3 py-1 text-xs font-medium bg-[#f4ede1]/10 hover:bg-[#f4ede1]/20 text-[#f4ede1] rounded transition-colors cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
                 </div>
-                <p className="mt-2 text-sm leading-relaxed text-[#f4ede1]/90">
+                {snap.activeDialog.nepaliSpeech && (
+                  <p className="mt-1.5 text-xs text-[#f2be49]/90">{snap.activeDialog.nepaliSpeech}</p>
+                )}
+                <p className="mt-1.5 text-sm leading-relaxed text-[#f4ede1]/90">
                   {snap.activeDialog.text}
                 </p>
               </div>
@@ -289,7 +383,7 @@ export default function App() {
 
             {/* Quick Activities Mini-Menu */}
             {gamesMenuOpen && !dockCollapsed && (
-              <div className="pointer-events-auto flex items-center gap-2 px-3 py-2 bg-[#15120f]/92 border border-[#d99b26]/45 rounded shadow-xl">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-2 bg-[#15120f]/92 border border-[#d99b26]/45 rounded shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -311,6 +405,28 @@ export default function App() {
                 >
                   <Drum className="w-3.5 h-3.5 text-[#f2be49]" />
                   Madal Drum
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesMenuOpen(false);
+                    setMiniGame('kite');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#2a1f16] hover:bg-[#b4232d] text-[#f4ede1] border border-[#f2be49]/35 rounded-sm cursor-pointer"
+                >
+                  <Wind className="w-3.5 h-3.5 text-[#f2be49]" />
+                  Changa Chet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGamesMenuOpen(false);
+                    setMiniGame('pottery');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#2a1f16] hover:bg-[#d97326] text-[#f4ede1] border border-[#f2be49]/35 rounded-sm cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#f2be49]" />
+                  Pottery Wheel
                 </button>
                 <button
                   type="button"
@@ -432,6 +548,19 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      setLiveMapLandmarkId(null);
+                      setLiveMapOpen(true);
+                    }}
+                    title="Open Live Google Maps & 3D Scene (G)"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium bg-[#285675]/80 hover:bg-[#336b91] text-[#f4ede1] rounded-sm whitespace-nowrap cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-[#f2be49]" />
+                    Live Map
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setJournalOpen(true)}
                     className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
                   >
@@ -450,6 +579,17 @@ export default function App() {
                     }`}
                   >
                     <Smartphone className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    title="Ambient audio mixer, camera & keybindings"
+                    aria-label="Open audio and controls settings"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-[#f4ede1]/85 hover:text-[#f4ede1] hover:bg-[#f4ede1]/10 rounded-sm whitespace-nowrap cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#f2be49]" />
+                    Audio
                   </button>
 
                   <button
@@ -489,7 +629,7 @@ export default function App() {
       )}
 
       {/* On-Screen Mobile Touch Joystick & Actions */}
-      {showGameplayHud && touchVisible && snap.mode === 'playing' && !journalOpen && miniGame === 'none' && (
+      {showGameplayHud && touchVisible && snap.mode === 'playing' && !journalOpen && miniGame === 'none' && !liveMapOpen && (
         <MobileControls
           inBoat={snap.inBoat}
           onMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}
@@ -497,6 +637,19 @@ export default function App() {
           onSprint={(active) => engineRef.current?.setVirtualSprint(active)}
           onGlide={(active) => engineRef.current?.setVirtualGlide(active)}
           onInteract={() => engineRef.current?.triggerInteract()}
+        />
+      )}
+
+      {/* Live Google Maps & Photorealistic 3D Scene Atlas Modal */}
+      {snap && liveMapOpen && (
+        <LiveMapsAtlasModal
+          snapshot={snap}
+          initialLandmarkId={liveMapLandmarkId}
+          onClose={() => setLiveMapOpen(false)}
+          onTravelInGame={(landmarkId) => {
+            setLiveMapOpen(false);
+            engineRef.current?.teleportToLandmark(landmarkId);
+          }}
         />
       )}
 
@@ -519,6 +672,62 @@ export default function App() {
         />
       )}
 
+      {/* Optional Floating Live Google Maps Minimap */}
+      {showGameplayHud && settings.floatingGoogleMap && !journalOpen && !liveMapOpen && miniGame === 'none' && (
+        <div className="fixed bottom-20 left-4 z-20 hidden sm:block">
+          <FloatingLiveMap
+            regionName={snap.currentRegion}
+            onExpand={() => setLiveMapOpen(true)}
+            onClose={() => {
+              const next = { ...settings, floatingGoogleMap: false };
+              setSettings(next);
+              engineRef.current?.updateSettings(next);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Changa Chet Kite Flying Mini-Game */}
+      {snap && miniGame === 'kite' && (
+        <ChangaChetModal
+          wonBefore={snap.wonKite}
+          onClose={() => setMiniGame('none')}
+          onWin={() => engineRef.current?.recordKiteWin()}
+          onSwoosh={(cut) => engineRef.current?.audio.playKiteSwoosh(cut)}
+        />
+      )}
+
+      {/* Bhaktapur Clay Pottery Wheel Mini-Game */}
+      {snap && miniGame === 'pottery' && (
+        <PotteryWheelModal
+          bestScore={snap.potteryBestScore}
+          onClose={() => setMiniGame('none')}
+          onFinish={(score) => engineRef.current?.recordPotteryScore(score)}
+        />
+      )}
+
+      {/* Ambient Audio Mixer & Controls Settings Drawer */}
+      {snap && settingsOpen && (
+        <SettingsDrawer
+          mixer={snap.audioMixer}
+          settings={settings}
+          keyBindings={keyBindings}
+          onChangeMixer={(next) => engineRef.current?.setAudioMixer(next)}
+          onChangeSettings={(next) => {
+            setSettings(next);
+            engineRef.current?.updateSettings(next);
+          }}
+          onChangeKeyBindings={(next) => {
+            setKeyBindings(next);
+            engineRef.current?.setKeyBindings(next);
+          }}
+          onTestNepaliVoice={() =>
+            engineRef.current?.speakGuide('नमस्ते यात्री! नेपालको सम्पदा उपत्यकामा स्वागत छ।')
+          }
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
       {/* Heritage Journal Modal */}
       {snap && journalOpen && (
         <JournalModal
@@ -536,11 +745,18 @@ export default function App() {
             setJournalOpen(false);
             engineRef.current?.togglePhotoMode();
           }}
+          onOpenLiveMap={(landmarkId) => {
+            setJournalOpen(false);
+            setLiveMapLandmarkId(landmarkId ?? null);
+            setLiveMapOpen(true);
+          }}
+          onSelectOutfit={(id) => engineRef.current?.selectOutfit(id)}
+          onSelectGlider={(id) => engineRef.current?.selectGlider(id)}
         />
       )}
 
       {/* Pause Modal */}
-      {snap && snap.mode === 'paused' && !journalOpen && miniGame === 'none' && (
+      {snap && snap.mode === 'paused' && !journalOpen && miniGame === 'none' && !liveMapOpen && (
         <div
           className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#0d0a08]/68 pointer-events-auto"
           role="dialog"

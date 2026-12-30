@@ -1,22 +1,34 @@
+import { DEFAULT_AUDIO_MIXER, type AudioMixerState } from './data';
 import type { SurfaceType } from './terrain';
 
 /**
  * Procedural Web Audio synthesizer inspired by Himalayan acoustic textures:
- * mountain wind, singing bowl drone, bronze temple bells, pentatonic bansuri chimes,
- * Madal folk drums (Dhin/Tang), monsoon rain ambience, paddle splashes,
- * Bagh-Chal wooden taps, camera shutter, dusk gong, and footsteps.
+ * - Independent ambient mixer channels: Mountain Winds, Flowing River, Prayer Bells,
+ *   Nepali Bansuri Festival Flute music, Monsoon Rain, and spoken Nepali voice via SpeechSynthesis.
+ * - SFX: Madal folk drums (Dhin/Tang), kite swooshes, pottery wheel hum, paddle splashes,
+ *   Bagh-Chal taps, camera shutter, temple gong, and surface-aware footsteps.
  */
 export class HimalayanAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private windGain: GainNode | null = null;
+  private riverGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
   private droneGain: GainNode | null = null;
   private muted = false;
   private initialized = false;
   private pentatonicIndex = 0;
+  private mixer: AudioMixerState = { ...DEFAULT_AUDIO_MIXER };
+  private fluteTimer: number | null = null;
+  private fluteStep = 0;
+  private currentRainRaw = 0;
+  private currentElevRaw = 0.15;
+  private currentGliding = false;
+  private currentRiverRaw = 0.2;
 
   private readonly bansuriScale = [293.66, 329.63, 369.99, 440.0, 493.88, 587.33, 659.25, 739.99];
+  // Calm Nepali Jhyaure-inspired pentatonic folk melody (index into bansuriScale, -1 = rest)
+  private readonly fluteMelody = [0, 2, 3, 4, 3, 2, 0, -1, 2, 4, 5, 4, 3, 2, 1, -1, 5, 6, 5, 4, 3, 2, 0, -1];
 
   public unlock(): void {
     if (this.initialized) {
@@ -33,15 +45,55 @@ export class HimalayanAudio {
     try {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.72;
+      this.masterGain.gain.value = this.muted ? 0 : 0.78;
       this.masterGain.connect(this.ctx.destination);
 
       this.setupWindAmbience();
+      this.setupRiverAmbience();
       this.setupRainAmbience();
       this.setupSingingBowlDrone();
+      this.startFluteLoop();
       this.initialized = true;
+      this.applyMixerGains();
     } catch {
       // Ignore audio errors on locked browsers
+    }
+  }
+
+  public getMixer(): AudioMixerState {
+    return { ...this.mixer };
+  }
+
+  public setMixer(next: AudioMixerState): void {
+    this.mixer = { ...next };
+    this.applyMixerGains();
+    if (!this.mixer.nepaliVoice) {
+      this.stopSpeech();
+    }
+  }
+
+  private applyMixerGains(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.windGain) {
+      const target = this.mixer.wind
+        ? (0.09 + this.currentElevRaw * 0.14 + (this.currentGliding ? 0.13 : 0)) * this.mixer.windVol
+        : 0;
+      this.windGain.gain.setTargetAtTime(target, t, 0.2);
+    }
+    if (this.riverGain) {
+      const target = this.mixer.river
+        ? (0.045 + this.currentRiverRaw * 0.18) * this.mixer.riverVol
+        : 0;
+      this.riverGain.gain.setTargetAtTime(target, t, 0.25);
+    }
+    if (this.rainGain) {
+      const target = this.mixer.rain ? this.currentRainRaw * 0.21 * this.mixer.rainVol : 0;
+      this.rainGain.gain.setTargetAtTime(target, t, 0.25);
+    }
+    if (this.droneGain) {
+      const target = this.mixer.bells ? 0.028 * this.mixer.bellsVol : 0;
+      this.droneGain.gain.setTargetAtTime(target, t, 0.25);
     }
   }
 
@@ -52,13 +104,56 @@ export class HimalayanAudio {
   public setMuted(m: boolean): void {
     this.muted = m;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.72, this.ctx.currentTime, 0.08);
+      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.78, this.ctx.currentTime, 0.08);
     }
+    if (m) this.stopSpeech();
   }
 
   public toggleMute(): boolean {
     this.setMuted(!this.muted);
     return this.muted;
+  }
+
+  /** Speaks authentic Nepali Devanagari greeting using Web Speech API (prefers ne-NP, falls back gracefully). */
+  public speakNepali(text: string): void {
+    if (this.muted || !this.mixer.nepaliVoice) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 0.92;
+      utter.pitch = 1.02;
+      utter.volume = 0.85;
+      const voices = window.speechSynthesis.getVoices();
+      const nepali = voices.find((v) => v.lang.toLowerCase().startsWith('ne'));
+      const hindi = voices.find((v) => v.lang.toLowerCase().startsWith('hi'));
+      const sa = voices.find((v) => v.lang.toLowerCase().includes('in') || v.lang.toLowerCase().includes('np'));
+      if (nepali) {
+        utter.voice = nepali;
+        utter.lang = nepali.lang;
+      } else if (hindi) {
+        utter.voice = hindi;
+        utter.lang = hindi.lang;
+      } else if (sa) {
+        utter.voice = sa;
+        utter.lang = sa.lang;
+      } else {
+        utter.lang = 'ne-NP';
+      }
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // Ignore speech synthesis errors on unsupported browsers
+    }
+  }
+
+  public stopSpeech(): void {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // noop
+      }
+    }
   }
 
   private setupWindAmbience(): void {
@@ -84,7 +179,7 @@ export class HimalayanAudio {
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.value = 340;
-    filter.Q.value = 0.8;
+    filter.Q.value = 0.85;
 
     const lfo = this.ctx.createOscillator();
     const lfoGain = this.ctx.createGain();
@@ -95,11 +190,49 @@ export class HimalayanAudio {
     lfo.start();
 
     this.windGain = this.ctx.createGain();
-    this.windGain.gain.value = 0.13;
+    this.windGain.gain.value = 0.1;
 
     src.connect(filter);
     filter.connect(this.windGain);
     this.windGain.connect(this.masterGain);
+    src.start();
+  }
+
+  private setupRiverAmbience(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const len = this.ctx.sampleRate * 2.5;
+    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      last = last * 0.78 + white * 0.22;
+      data[i] = last * 0.9;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 780;
+    filter.Q.value = 0.55;
+
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    lfo.frequency.value = 0.22;
+    lfoGain.gain.value = 260;
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    lfo.start();
+
+    this.riverGain = this.ctx.createGain();
+    this.riverGain.gain.value = 0.04;
+
+    src.connect(filter);
+    filter.connect(this.riverGain);
+    this.riverGain.connect(this.masterGain);
     src.start();
   }
 
@@ -132,7 +265,7 @@ export class HimalayanAudio {
   private setupSingingBowlDrone(): void {
     if (!this.ctx || !this.masterGain) return;
     this.droneGain = this.ctx.createGain();
-    this.droneGain.gain.value = 0.024;
+    this.droneGain.gain.value = 0.022;
     const freqs = [146.83, 220.0];
     freqs.forEach((f, idx) => {
       const osc = this.ctx!.createOscillator();
@@ -147,15 +280,68 @@ export class HimalayanAudio {
     this.droneGain.connect(this.masterGain);
   }
 
+  /** Soft procedural Nepali Bansuri flute folk motif playing gently in the background. */
+  private startFluteLoop(): void {
+    if (this.fluteTimer !== null) return;
+    this.fluteTimer = window.setInterval(() => {
+      if (!this.ctx || !this.masterGain || this.muted || !this.mixer.flute || this.mixer.fluteVol <= 0.02) {
+        return;
+      }
+      if (this.ctx.state !== 'running') return;
+
+      const noteIdx = this.fluteMelody[this.fluteStep % this.fluteMelody.length];
+      this.fluteStep++;
+      if (noteIdx < 0) return;
+
+      const now = this.ctx.currentTime;
+      const freq = this.bansuriScale[noteIdx];
+      const osc = this.ctx.createOscillator();
+      const vibrato = this.ctx.createOscillator();
+      const vibGain = this.ctx.createGain();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+
+      vibrato.frequency.value = 5.2;
+      vibGain.gain.value = 2.8;
+      vibrato.connect(vibGain);
+      vibGain.connect(osc.frequency);
+
+      filter.type = 'lowpass';
+      filter.frequency.value = 1450;
+
+      const vol = 0.048 * this.mixer.fluteVol;
+      gain.gain.setValueAtTime(0.0005, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.85);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+
+      osc.start(now);
+      vibrato.start(now);
+      osc.stop(now + 0.9);
+      vibrato.stop(now + 0.9);
+    }, 950);
+  }
+
   public setElevationWind(elevationRatio: number, gliding = false): void {
-    if (!this.windGain || !this.ctx) return;
-    const target = 0.1 + Math.min(1, Math.max(0, elevationRatio)) * 0.14 + (gliding ? 0.14 : 0);
-    this.windGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.2);
+    this.currentElevRaw = Math.min(1, Math.max(0, elevationRatio));
+    this.currentGliding = gliding;
+    this.applyMixerGains();
+  }
+
+  public setRiverProximity(prox: number): void {
+    this.currentRiverRaw = Math.min(1, Math.max(0, prox));
+    this.applyMixerGains();
   }
 
   public setRainLevel(level: number): void {
-    if (!this.rainGain || !this.ctx) return;
-    this.rainGain.gain.setTargetAtTime(level * 0.19, this.ctx.currentTime, 0.35);
+    this.currentRainRaw = Math.min(1, Math.max(0, level));
+    this.applyMixerGains();
   }
 
   public playFootstep(surface: SurfaceType, sprinting: boolean): void {
@@ -248,7 +434,22 @@ export class HimalayanAudio {
     osc.stop(now + 0.18);
   }
 
-  /** Traditional Nepali Madal folk drum: 'dhin' (resonant bass head) or 'tang' (sharp treble head). */
+  public playKiteSwoosh(cut = false): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = cut ? 'sawtooth' : 'sine';
+    osc.frequency.setValueAtTime(cut ? 620 : 320, now);
+    osc.frequency.exponentialRampToValueAtTime(cut ? 1240 : 480, now + (cut ? 0.18 : 0.12));
+    gain.gain.setValueAtTime(cut ? 0.18 : 0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (cut ? 0.24 : 0.15));
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
   public playMadal(head: 'dhin' | 'tang'): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
@@ -273,7 +474,6 @@ export class HimalayanAudio {
     osc.stop(now + 0.3);
   }
 
-  /** Wooden piece tap for Bagh-Chal board game. */
   public playBoardTap(capture = false): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
@@ -290,7 +490,6 @@ export class HimalayanAudio {
     osc.stop(now + 0.26);
   }
 
-  /** Soft camera shutter click for Photo Mode postcard saves. */
   public playShutter(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
@@ -311,14 +510,15 @@ export class HimalayanAudio {
   }
 
   public playTempleBell(deep = false): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (!this.ctx || !this.masterGain || this.muted || !this.mixer.bells) return;
     const now = this.ctx.currentTime;
+    const volScale = this.mixer.bellsVol;
     const base = deep ? 196 : 293.66;
     const partials = [
-      { ratio: 1, amp: 0.22, dur: 2.8 },
-      { ratio: 2.01, amp: 0.12, dur: 2.1 },
-      { ratio: 2.756, amp: 0.08, dur: 1.6 },
-      { ratio: 4.07, amp: 0.04, dur: 1.1 },
+      { ratio: 1, amp: 0.22 * volScale, dur: 2.8 },
+      { ratio: 2.01, amp: 0.12 * volScale, dur: 2.1 },
+      { ratio: 2.756, amp: 0.08 * volScale, dur: 1.6 },
+      { ratio: 4.07, amp: 0.04 * volScale, dur: 1.1 },
     ];
     for (const p of partials) {
       const osc = this.ctx.createOscillator();
@@ -326,7 +526,7 @@ export class HimalayanAudio {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(base * p.ratio, now);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(p.amp, now + 0.025);
+      gain.gain.linearRampToValueAtTime(Math.max(0.001, p.amp), now + 0.025);
       gain.gain.exponentialRampToValueAtTime(0.0008, now + p.dur);
       osc.connect(gain);
       gain.connect(this.masterGain);
@@ -358,8 +558,9 @@ export class HimalayanAudio {
   }
 
   public playPrayerWheelSpin(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (!this.ctx || !this.masterGain || this.muted || !this.mixer.bells) return;
     const now = this.ctx.currentTime;
+    const s = this.mixer.bellsVol;
     [587.33, 880.0, 1174.66].forEach((freq, i) => {
       const start = now + i * 0.06;
       const osc = this.ctx!.createOscillator();
@@ -367,7 +568,7 @@ export class HimalayanAudio {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.09, start + 0.015);
+      gain.gain.linearRampToValueAtTime(Math.max(0.001, 0.09 * s), start + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.85);
       osc.connect(gain);
       gain.connect(this.masterGain!);
@@ -422,6 +623,11 @@ export class HimalayanAudio {
   }
 
   public dispose(): void {
+    if (this.fluteTimer !== null) {
+      window.clearInterval(this.fluteTimer);
+      this.fluteTimer = null;
+    }
+    this.stopSpeech();
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

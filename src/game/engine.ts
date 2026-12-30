@@ -3,14 +3,25 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { HimalayanAudio } from './audio';
 import {
   BAGH_CHAL_POS,
+  DEFAULT_AUDIO_MIXER,
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_SETTINGS,
+  KITE_POS,
   LANDMARKS,
   MADAL_DRUM_POS,
+  POTTERY_POS,
+  QUESTS,
   TOTAL_TARGETS,
+  WILDLIFE_SPECIES,
   getHeritageRank,
   type ActiveMiniGame,
+  type AudioMixerState,
   type CameraViewMode,
   type GameMode,
+  type GameSettings,
   type GameSnapshot,
+  type KeyBindings,
+  type RadarEntity,
   type TimeOfDay,
   type WeatherType,
 } from './data';
@@ -25,12 +36,14 @@ import {
   VALLEY_PLAYABLE_RADIUS,
   getRegionName,
   getTerrainSurface,
+  riverCenterX,
   walkableHeightAt,
 } from './terrain';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { buildNepalWorld, type WorldRefs } from './world';
 
-const STORAGE_KEY = 'nepal_valley_heritage_save_v2';
+const STORAGE_KEY = 'nepal_valley_heritage_save_v3';
+const LEGACY_STORAGE_KEY = 'nepal_valley_heritage_save_v2';
 
 interface SavedProgress {
   discoveredLandmarks: string[];
@@ -38,12 +51,23 @@ interface SavedProgress {
   spunWheels: string[];
   litBraziers: string[];
   greetedGuides: string[];
+  completedQuests: string[];
+  unlockedOutfits: string[];
+  activeOutfitId: string;
+  unlockedGliders: string[];
+  activeGliderId: string;
+  spottedWildlife: string[];
   wonBaghChal: boolean;
   madalBestScore: number;
+  wonKite: boolean;
+  potteryBestScore: number;
   postcardsTaken: number;
   elapsedSeconds: number;
   timeOfDay: TimeOfDay;
   weather: WeatherType;
+  audioMixer: AudioMixerState;
+  settings: GameSettings;
+  keyBindings: KeyBindings;
 }
 
 interface LightingPreset {
@@ -178,10 +202,20 @@ export class NepalGameEngine {
   private spunWheels = new Set<string>();
   private litBraziers = new Set<string>();
   private greetedGuides = new Set<string>();
+  private completedQuests = new Set<string>();
+  private unlockedOutfits = new Set<string>(['kathmandu-dhaka']);
+  private activeOutfitId = 'kathmandu-dhaka';
+  private unlockedGliders = new Set<string>(['prayer-flags']);
+  private activeGliderId = 'prayer-flags';
+  private spottedWildlife = new Set<string>();
   private wonBaghChal = false;
   private madalBestScore = 0;
+  private wonKite = false;
+  private potteryBestScore = 0;
   private postcardsTaken = 0;
   private completed = false;
+  private settings: GameSettings = { ...DEFAULT_SETTINGS };
+  private keyBindings: KeyBindings = { ...DEFAULT_KEY_BINDINGS };
 
   // Player Physics State
   private playerX = 0;
@@ -218,7 +252,7 @@ export class NepalGameEngine {
     key: string;
     label: string;
     sublabel?: string;
-    kind?: 'interact' | 'boat' | 'baghchal' | 'madal';
+    kind?: 'interact' | 'boat' | 'baghchal' | 'madal' | 'kite' | 'pottery';
     exec: () => void;
   } | null = null;
   private activeToast: GameSnapshot['activeToast'] = null;
@@ -328,6 +362,8 @@ export class NepalGameEngine {
     this.scene.add(this.world.root);
 
     this.playerRig = buildPlayerRig(this.mats);
+    this.playerRig.applyOutfit(this.activeOutfitId);
+    this.playerRig.applyGlider(this.activeGliderId);
     this.playerY = walkableHeightAt(this.playerX, this.playerZ);
     this.playerRig.group.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.group.rotation.y = this.playerHeading;
@@ -369,7 +405,7 @@ export class NepalGameEngine {
 
   private loadProgress(): void {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as Partial<SavedProgress>;
       if (Array.isArray(saved.discoveredLandmarks)) this.discoveredLandmarks = new Set(saved.discoveredLandmarks);
@@ -377,12 +413,27 @@ export class NepalGameEngine {
       if (Array.isArray(saved.spunWheels)) this.spunWheels = new Set(saved.spunWheels);
       if (Array.isArray(saved.litBraziers)) this.litBraziers = new Set(saved.litBraziers);
       if (Array.isArray(saved.greetedGuides)) this.greetedGuides = new Set(saved.greetedGuides);
+      if (Array.isArray(saved.completedQuests)) this.completedQuests = new Set(saved.completedQuests);
+      if (Array.isArray(saved.unlockedOutfits)) {
+        this.unlockedOutfits = new Set(['kathmandu-dhaka', ...saved.unlockedOutfits]);
+      }
+      if (typeof saved.activeOutfitId === 'string') this.activeOutfitId = saved.activeOutfitId;
+      if (Array.isArray(saved.unlockedGliders)) {
+        this.unlockedGliders = new Set(['prayer-flags', ...saved.unlockedGliders]);
+      }
+      if (typeof saved.activeGliderId === 'string') this.activeGliderId = saved.activeGliderId;
+      if (Array.isArray(saved.spottedWildlife)) this.spottedWildlife = new Set(saved.spottedWildlife);
       if (typeof saved.wonBaghChal === 'boolean') this.wonBaghChal = saved.wonBaghChal;
       if (typeof saved.madalBestScore === 'number') this.madalBestScore = saved.madalBestScore;
+      if (typeof saved.wonKite === 'boolean') this.wonKite = saved.wonKite;
+      if (typeof saved.potteryBestScore === 'number') this.potteryBestScore = saved.potteryBestScore;
       if (typeof saved.postcardsTaken === 'number') this.postcardsTaken = saved.postcardsTaken;
       if (typeof saved.elapsedSeconds === 'number') this.elapsedSeconds = saved.elapsedSeconds;
       if (saved.timeOfDay && LIGHTING_PRESETS[saved.timeOfDay]) this.timeOfDay = saved.timeOfDay;
       if (saved.weather) this.weather = saved.weather;
+      if (saved.audioMixer) this.audio.setMixer({ ...DEFAULT_AUDIO_MIXER, ...saved.audioMixer });
+      if (saved.settings) this.settings = { ...DEFAULT_SETTINGS, ...saved.settings };
+      if (saved.keyBindings) this.keyBindings = { ...DEFAULT_KEY_BINDINGS, ...saved.keyBindings };
     } catch {
       // Ignore corrupt save
     }
@@ -396,12 +447,23 @@ export class NepalGameEngine {
         spunWheels: Array.from(this.spunWheels),
         litBraziers: Array.from(this.litBraziers),
         greetedGuides: Array.from(this.greetedGuides),
+        completedQuests: Array.from(this.completedQuests),
+        unlockedOutfits: Array.from(this.unlockedOutfits),
+        activeOutfitId: this.activeOutfitId,
+        unlockedGliders: Array.from(this.unlockedGliders),
+        activeGliderId: this.activeGliderId,
+        spottedWildlife: Array.from(this.spottedWildlife),
         wonBaghChal: this.wonBaghChal,
         madalBestScore: this.madalBestScore,
+        wonKite: this.wonKite,
+        potteryBestScore: this.potteryBestScore,
         postcardsTaken: this.postcardsTaken,
         elapsedSeconds: this.elapsedSeconds,
         timeOfDay: this.timeOfDay,
         weather: this.weather,
+        audioMixer: this.audio.getMixer(),
+        settings: this.settings,
+        keyBindings: this.keyBindings,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -452,11 +514,63 @@ export class NepalGameEngine {
     }
   }
 
+  public setAudioMixer(next: AudioMixerState): void {
+    this.audio.unlock();
+    this.audio.setMixer(next);
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public getSettings(): GameSettings {
+    return { ...this.settings };
+  }
+
+  public updateSettings(next: GameSettings): void {
+    this.settings = { ...next };
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public getKeyBindings(): KeyBindings {
+    return { ...this.keyBindings };
+  }
+
+  public setKeyBindings(next: KeyBindings): void {
+    this.keyBindings = { ...next };
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public selectOutfit(outfitId: string): void {
+    if (!this.unlockedOutfits.has(outfitId)) return;
+    this.activeOutfitId = outfitId;
+    this.playerRig.applyOutfit(outfitId);
+    this.audio.playRelicChime();
+    this.particles.burst(this.playerX, this.playerY + 1.2, this.playerZ, 18, 0xf2be49, 2.5, -0.8, 0.7);
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public selectGlider(gliderId: string): void {
+    if (!this.unlockedGliders.has(gliderId)) return;
+    this.activeGliderId = gliderId;
+    this.playerRig.applyGlider(gliderId);
+    this.audio.playRelicChime();
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public speakGuide(text: string): void {
+    this.audio.unlock();
+    this.audio.speakNepali(text);
+  }
+
   public recordBaghChalWin(): void {
     this.wonBaghChal = true;
     this.audio.playVictoryChord();
     this.particles.burst(this.playerX, this.playerY + 1.4, this.playerZ, 28, 0xf2be49, 3.6, -1.6, 0.95);
     this.pushToast('Bagh-Chal Victory', 'Tigers outsmarted!', '+350 Heritage Points recorded in your journal.');
+    this.evaluateQuests();
     this.saveProgress();
     this.emitSnapshot();
   }
@@ -468,8 +582,73 @@ export class NepalGameEngine {
     this.audio.playTempleBell(true);
     this.particles.burst(this.playerX, this.playerY + 1.4, this.playerZ, 28, 0xf2be49, 3.6, -1.6, 0.95);
     this.pushToast('Madal Ceremony Complete', `Best rhythm: ${this.madalBestScore}`, 'The courtyard echoes with your folk beat.');
+    this.evaluateQuests();
     this.saveProgress();
     this.emitSnapshot();
+  }
+
+  public recordKiteWin(): void {
+    this.wonKite = true;
+    this.audio.playVictoryChord();
+    this.particles.burst(this.playerX, this.playerY + 2.0, this.playerZ, 26, 0x3b82f6, 3.4, -1.0, 0.9);
+    this.pushToast('Changa Chet Victory!', 'Sky Master of Dashain', '+300 Heritage Points awarded.');
+    this.evaluateQuests();
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public recordPotteryScore(score: number): void {
+    if (score > this.potteryBestScore) {
+      this.potteryBestScore = score;
+    }
+    this.audio.playTempleBell(false);
+    this.particles.burst(this.playerX, this.playerY + 1.3, this.playerZ, 22, 0xd97326, 2.8, -1.2, 0.85);
+    this.pushToast('Pottery Crafted', `Accuracy: ${score}%`, `Best Bhaktapur vessel: ${this.potteryBestScore}%`);
+    this.evaluateQuests();
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  private getActiveQuestId(): string | null {
+    const next = QUESTS.find((q) => !this.completedQuests.has(q.id));
+    return next ? next.id : null;
+  }
+
+  private evaluateQuests(): void {
+    const checks: Record<string, boolean> = {
+      'quest-durbar':
+        this.greetedGuides.has('guide-surya') &&
+        (this.litBraziers.has('brazier-durbar-w') || this.litBraziers.has('brazier-durbar-e')),
+      'quest-stupa':
+        this.discoveredLandmarks.has('great-stupa') && this.spunWheels.size >= 3,
+      'quest-phewa': this.discoveredLandmarks.has('tal-barahi'),
+      'quest-chitwan':
+        this.discoveredLandmarks.has('chitwan-reserve') && this.spottedWildlife.has('rhino'),
+      'quest-artisan':
+        this.wonBaghChal || this.wonKite || this.madalBestScore >= 250 || this.potteryBestScore >= 60,
+      'quest-summit':
+        this.discoveredLandmarks.has('mustang-monastery') && this.discoveredLandmarks.has('base-camp'),
+    };
+
+    for (const q of QUESTS) {
+      if (this.completedQuests.has(q.id)) continue;
+      if (checks[q.id]) {
+        this.completedQuests.add(q.id);
+        if (q.rewardOutfitId) {
+          this.unlockedOutfits.add(q.rewardOutfitId);
+          this.activeOutfitId = q.rewardOutfitId;
+          this.playerRig.applyOutfit(q.rewardOutfitId);
+        }
+        if (q.rewardGliderId) {
+          this.unlockedGliders.add(q.rewardGliderId);
+          this.activeGliderId = q.rewardGliderId;
+          this.playerRig.applyGlider(q.rewardGliderId);
+        }
+        this.audio.playVictoryChord();
+        this.shakeTime = 0.16;
+        this.pushToast(`Quest Complete · Ch.${q.chapter}`, q.title, `Unlocked: ${q.rewardLabel}`);
+      }
+    }
   }
 
   public resetJourney(): void {
@@ -479,8 +658,16 @@ export class NepalGameEngine {
     this.spunWheels.clear();
     this.litBraziers.clear();
     this.greetedGuides.clear();
+    this.completedQuests.clear();
+    this.unlockedOutfits = new Set(['kathmandu-dhaka']);
+    this.activeOutfitId = 'kathmandu-dhaka';
+    this.unlockedGliders = new Set(['prayer-flags']);
+    this.activeGliderId = 'prayer-flags';
+    this.spottedWildlife.clear();
     this.wonBaghChal = false;
     this.madalBestScore = 0;
+    this.wonKite = false;
+    this.potteryBestScore = 0;
     this.elapsedSeconds = 0;
     this.completed = false;
     this.activeDialog = null;
@@ -493,6 +680,8 @@ export class NepalGameEngine {
     this.playerVy = 0;
     this.playerHeading = Math.PI;
     this.cameraYaw = 0;
+    this.playerRig.applyOutfit(this.activeOutfitId);
+    this.playerRig.applyGlider(this.activeGliderId);
     this.world.playerBoat.x = -61.5;
     this.world.playerBoat.z = 0;
     this.world.playerBoat.heading = -Math.PI / 2;
@@ -731,8 +920,9 @@ export class NepalGameEngine {
   }
 
   public injectLookDelta(dx: number, dy: number): void {
-    this.cameraYaw -= dx * 0.0055;
-    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.0042, 0.06, 0.92);
+    const sens = this.settings.lookSensitivity;
+    this.cameraYaw -= dx * 0.0055 * sens;
+    this.cameraPitch = THREE.MathUtils.clamp(this.cameraPitch + dy * 0.0042 * sens, 0.06, 0.92);
   }
 
   private disembarkBoat(): void {
@@ -788,6 +978,8 @@ export class NepalGameEngine {
       return;
     }
 
+    if (this.modalOpen) return;
+
     if (code === 'KeyT' && !e.repeat) {
       this.cycleTimeOfDay();
       return;
@@ -796,15 +988,15 @@ export class NepalGameEngine {
       this.cycleWeather();
       return;
     }
-    if (code === 'KeyC' && !e.repeat && !this.modalOpen) {
+    if (code === this.keyBindings.viewToggle && !e.repeat) {
       this.toggleCameraView();
       return;
     }
-    if (code === 'KeyP' && !e.repeat && !this.modalOpen) {
+    if (code === this.keyBindings.photoMode && !e.repeat) {
       this.togglePhotoMode();
       return;
     }
-    if (code === 'KeyL' && !e.repeat && !this.modalOpen && !this.photoMode) {
+    if (code === 'KeyL' && !e.repeat && !this.photoMode) {
       this.togglePointerLock();
       return;
     }
@@ -812,11 +1004,11 @@ export class NepalGameEngine {
       this.toggleMute();
       return;
     }
-    if (code === 'KeyE' && !e.repeat) {
+    if (code === this.keyBindings.interact && !e.repeat) {
       this.triggerInteract();
       return;
     }
-    if (code === 'Space' && !e.repeat && this.mode === 'playing' && !this.inBoat) {
+    if (code === this.keyBindings.jump && !e.repeat && this.mode === 'playing' && !this.inBoat) {
       this.jumpBufferTimer = 0.14;
     }
 
@@ -1114,6 +1306,42 @@ export class NepalGameEngine {
       this.world.riverWaterMat.map.offset.y = -t * 0.18;
     }
 
+    // Waterfall foam scroll animation
+    for (let i = 0; i < this.world.waterfallMats.length; i++) {
+      const m = this.world.waterfallMats[i];
+      if (m.map) m.map.offset.y = t * 0.72 + i * 0.25;
+    }
+
+    // River rapids streaks flowing south
+    for (let i = 0; i < this.world.rapidFoamMeshes.length; i++) {
+      const s = this.world.rapidFoamMeshes[i];
+      let z = (s.userData.zPos as number) + (s.userData.spd as number) * dt;
+      if (z > 82) z = -80;
+      s.userData.zPos = z;
+      const lane = s.userData.laneOffset as number;
+      s.position.x = riverCenterX(z) + lane * 3.1;
+      s.position.z = z;
+    }
+
+    // Drifting Himalayan mountain cloud banks
+    for (let i = 0; i < this.world.cloudGroups.length; i++) {
+      const cg = this.world.cloudGroups[i];
+      cg.position.x += ((cg.userData.speed as number) || 1.4) * dt;
+      if (cg.position.x > 165) cg.position.x = -165;
+      cg.position.y = (cg.userData.baseY as number) + Math.sin(t * 0.25 + (cg.userData.phase as number)) * 1.1;
+    }
+
+    // Fluttering kites on the Changa Chet stand & spinning pottery wheel
+    this.world.kiteDisplayGroup.rotation.y = Math.sin(t * 1.4) * 0.14;
+    this.world.kiteDisplayGroup.position.y = Math.sin(t * 2.1) * 0.25;
+    this.world.potteryWheelDisk.rotation.y += dt * 3.6;
+
+    // River proximity audio scaling (river + waterfalls)
+    const distRiver = Math.abs(this.playerX - riverCenterX(this.playerZ));
+    const distLake = Math.max(0, Math.hypot(this.playerX - LAKE_CENTER.x, this.playerZ - LAKE_CENTER.z) - LAKE_RADIUS);
+    const riverProx = Math.max(0, 1 - Math.min(distRiver, distLake) / 28);
+    this.audio.setRiverProximity(riverProx);
+
     this.world.hitiWaterStream.scale.x = 0.92 + Math.sin(t * 9) * 0.08;
     this.world.hitiWaterStream.scale.z = 0.92 + Math.cos(t * 11) * 0.08;
 
@@ -1326,8 +1554,11 @@ export class NepalGameEngine {
     _moveDir.addScaledVector(_fwd, fwdInput);
     _moveDir.addScaledVector(_right, sideInput);
 
-    // Check Pokhara Paraglider scarf deploy when airborne & holding Space
-    const holdingGlide = (this.keys.has('Space') || this.virtualGlide) && !this.grounded && this.playerVy < 0.8;
+    // Check Pokhara Paraglider scarf deploy when airborne & holding Space / Jump
+    const holdingGlide =
+      (this.keys.has(this.keyBindings.jump) || this.keys.has('Space') || this.virtualGlide) &&
+      !this.grounded &&
+      this.playerVy < 0.8;
     this.isGliding = holdingGlide && !this.modalOpen && !this.activeDialog;
 
     let speed = 0;
@@ -1425,6 +1656,17 @@ export class NepalGameEngine {
     this.audio.setElevationWind((this.playerY - 1.5) / 14, this.isGliding);
   }
 
+  private spotWildlife(speciesId: 'rhino' | 'yak' | 'danphe' | 'eagle'): void {
+    if (this.spottedWildlife.has(speciesId)) return;
+    this.spottedWildlife.add(speciesId);
+    const spec = WILDLIFE_SPECIES.find((w) => w.id === speciesId);
+    this.audio.playRelicChime();
+    this.pushToast('Wildlife Journal Entry', spec?.name ?? speciesId, spec?.nepaliName ?? '');
+    this.evaluateQuests();
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
   private updateInteractions(): void {
     // 1. Landmarks
     for (const lm of LANDMARKS) {
@@ -1435,6 +1677,7 @@ export class NepalGameEngine {
         this.shakeTime = 0.14;
         this.particles.burst(this.playerX, this.playerY + 1.4, this.playerZ, 24, 0xf2be49, 3.6, -1.6, 0.95);
         this.pushToast('Landmark Discovered', lm.name, lm.shortLore);
+        this.evaluateQuests();
         this.checkCompletion();
         this.saveProgress();
         this.emitSnapshot();
@@ -1454,6 +1697,33 @@ export class NepalGameEngine {
         this.checkCompletion();
         this.saveProgress();
         this.emitSnapshot();
+      }
+    }
+
+    // 3. Auto-spot nearby wildlife for the Photo Journal
+    if (!this.spottedWildlife.has('rhino')) {
+      for (const rh of this.world.rhinos) {
+        if (Math.hypot(this.playerX - rh.group.position.x, this.playerZ - rh.group.position.z) < 16) {
+          this.spotWildlife('rhino');
+          break;
+        }
+      }
+    }
+    if (!this.spottedWildlife.has('yak')) {
+      for (const yk of this.world.yaks) {
+        if (Math.hypot(this.playerX - yk.group.position.x, this.playerZ - yk.group.position.z) < 15) {
+          this.spotWildlife('yak');
+          break;
+        }
+      }
+    }
+    if (!this.spottedWildlife.has('danphe') || !this.spottedWildlife.has('eagle')) {
+      for (let i = 0; i < this.world.birds.length; i++) {
+        const b = this.world.birds[i];
+        const dist = Math.hypot(this.playerX - b.group.position.x, this.playerZ - b.group.position.z);
+        if (dist < 22) {
+          this.spotWildlife(i >= 5 ? 'eagle' : 'danphe');
+        }
       }
     }
 
@@ -1517,6 +1787,32 @@ export class NepalGameEngine {
       };
     }
 
+    // Changa Chet kite flying station
+    const dKite = Math.hypot(this.playerX - KITE_POS.x, this.playerZ - KITE_POS.z);
+    if (dKite < bestDist) {
+      bestDist = dKite;
+      best = {
+        key: 'E',
+        label: 'Fly Changa Chet Kite',
+        sublabel: 'Traditional Dashain sky kite battle',
+        kind: 'kite',
+        exec: () => this.onOpenMiniGame('kite'),
+      };
+    }
+
+    // Bhaktapur pottery wheel station
+    const dPot = Math.hypot(this.playerX - POTTERY_POS.x, this.playerZ - POTTERY_POS.z);
+    if (dPot < bestDist) {
+      bestDist = dPot;
+      best = {
+        key: 'E',
+        label: 'Spin Pottery Wheel',
+        sublabel: 'Craft a traditional Bhaktapur clay vessel',
+        kind: 'pottery',
+        exec: () => this.onOpenMiniGame('pottery'),
+      };
+    }
+
     for (const wb of this.world.wheelBanks) {
       const d = Math.hypot(this.playerX - wb.def.x, this.playerZ - wb.def.z);
       if (d < bestDist) {
@@ -1535,6 +1831,7 @@ export class NepalGameEngine {
               wb.halo.visible = false;
               this.spunWheels.add(wb.def.id);
               this.pushToast('Wheels Blessed', wb.def.label, `${this.spunWheels.size} of ${TOTAL_TARGETS.wheels} prayer banks turned.`);
+              this.evaluateQuests();
               this.checkCompletion();
               this.saveProgress();
             }
@@ -1561,6 +1858,7 @@ export class NepalGameEngine {
             this.shakeTime = 0.1;
             this.particles.burst(bz.def.x, bz.group.position.y + 1.4, bz.def.z, 30, 0xff9a2e, 4.0, -1.2, 0.95);
             this.pushToast('Flame Kindled', bz.def.label, `${this.litBraziers.size} of ${TOTAL_TARGETS.braziers} braziers lit.`);
+            this.evaluateQuests();
             this.checkCompletion();
             this.saveProgress();
             this.emitSnapshot();
@@ -1581,12 +1879,15 @@ export class NepalGameEngine {
           exec: () => {
             this.greetedGuides.add(g.def.id);
             this.audio.playRelicChime();
+            this.audio.speakNepali(g.def.nepaliSpeech);
             this.activeDialog = {
               name: g.def.name,
               role: g.def.role,
               topicTitle: g.def.topicTitle,
               text: `${g.def.greeting} ${g.def.lore}`,
+              nepaliSpeech: g.def.nepaliSpeech,
             };
+            this.evaluateQuests();
             this.saveProgress();
             this.emitSnapshot();
           },
@@ -1623,7 +1924,8 @@ export class NepalGameEngine {
       return;
     }
 
-    const k = 1 - Math.exp(-8.5 * dt);
+    const smoothRate = 4.2 + (1 - this.settings.cameraSmoothing) * 11;
+    const k = 1 - Math.exp(-smoothRate * dt);
     const dist = this.inBoat ? this.cameraDist + 2.5 : this.cameraDist;
     const hor = Math.cos(this.cameraPitch) * dist;
     const ver = Math.sin(this.cameraPitch) * dist;
@@ -1659,14 +1961,60 @@ export class NepalGameEngine {
       this.spunWheels.size * 75 +
       this.litBraziers.size * 150 +
       this.greetedGuides.size * 80 +
+      this.completedQuests.size * 300 +
+      this.spottedWildlife.size * 120 +
       (this.wonBaghChal ? 350 : 0) +
+      (this.wonKite ? 300 : 0) +
       Math.min(600, Math.floor(this.madalBestScore / 10) * 15) +
+      Math.min(400, this.potteryBestScore * 4) +
       this.postcardsTaken * 40
     );
   }
 
+  private buildRadarEntities(): RadarEntity[] {
+    const out: RadarEntity[] = [];
+    for (const lm of LANDMARKS) {
+      out.push({
+        id: lm.id,
+        kind: 'landmark',
+        x: lm.x,
+        z: lm.z,
+        label: lm.name,
+        done: this.discoveredLandmarks.has(lm.id),
+      });
+    }
+    for (const g of this.world.guides) {
+      out.push({
+        id: g.def.id,
+        kind: 'guide',
+        x: g.def.x,
+        z: g.def.z,
+        label: g.def.name,
+        done: this.greetedGuides.has(g.def.id),
+      });
+    }
+    for (const r of this.world.relics) {
+      if (r.collected) continue;
+      out.push({ id: r.def.id, kind: 'relic', x: r.def.x, z: r.def.z });
+    }
+    for (const rh of this.world.rhinos) {
+      out.push({ id: `rhino-${rh.homeX}`, kind: 'wildlife', x: rh.group.position.x, z: rh.group.position.z });
+    }
+    for (const yk of this.world.yaks) {
+      out.push({ id: `yak-${yk.homeX}`, kind: 'wildlife', x: yk.group.position.x, z: yk.group.position.z });
+    }
+    out.push(
+      { id: 'act-bagh', kind: 'activity', x: BAGH_CHAL_POS.x, z: BAGH_CHAL_POS.z, label: 'Bagh-Chal' },
+      { id: 'act-madal', kind: 'activity', x: MADAL_DRUM_POS.x, z: MADAL_DRUM_POS.z, label: 'Madal' },
+      { id: 'act-kite', kind: 'activity', x: KITE_POS.x, z: KITE_POS.z, label: 'Kite' },
+      { id: 'act-pot', kind: 'activity', x: POTTERY_POS.x, z: POTTERY_POS.z, label: 'Pottery' },
+    );
+    return out;
+  }
+
   private emitSnapshot(): void {
     const score = this.computeScore();
+    const interactKeyLabel = this.keyBindings.interact.replace(/^Key/, '');
     this.onSnapshot({
       mode: this.mode,
       timeOfDay: this.timeOfDay,
@@ -1692,14 +2040,25 @@ export class NepalGameEngine {
       spunWheels: Array.from(this.spunWheels),
       litBraziers: Array.from(this.litBraziers),
       greetedGuides: Array.from(this.greetedGuides),
+      completedQuests: Array.from(this.completedQuests),
+      activeQuestId: this.getActiveQuestId(),
+      unlockedOutfits: Array.from(this.unlockedOutfits),
+      activeOutfitId: this.activeOutfitId,
+      unlockedGliders: Array.from(this.unlockedGliders),
+      activeGliderId: this.activeGliderId,
+      spottedWildlife: Array.from(this.spottedWildlife),
       wonBaghChal: this.wonBaghChal,
       madalBestScore: this.madalBestScore,
+      wonKite: this.wonKite,
+      potteryBestScore: this.potteryBestScore,
       postcardsTaken: this.postcardsTaken,
       score,
       rankTitle: getHeritageRank(score),
+      audioMixer: this.audio.getMixer(),
+      radarEntities: this.buildRadarEntities(),
       nearbyPrompt: this.nearbyAction
         ? {
-            key: this.nearbyAction.key,
+            key: interactKeyLabel,
             label: this.nearbyAction.label,
             sublabel: this.nearbyAction.sublabel,
             kind: this.nearbyAction.kind,

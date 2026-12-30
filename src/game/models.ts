@@ -1055,68 +1055,122 @@ export function buildGuideNpc(def: GuideNpcDef, mats: MaterialPalette): THREE.Gr
   const g = new THREE.Group();
   g.rotation.y = def.facing;
 
-  const robeMat = new THREE.MeshStandardMaterial({ color: def.robeColor, roughness: 0.85 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: def.accentColor, roughness: 0.78 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xb98562, roughness: 0.7 });
+  const robeMat = new THREE.MeshStandardMaterial({ color: def.robeColor, roughness: 0.8 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: def.accentColor, roughness: 0.72 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xb98562, roughness: 0.58, metalness: 0.04 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x1c1512, roughness: 0.72 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x19120e, roughness: 0.25 });
 
-  // Robe / lower body
-  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 0.95, 10), robeMat);
+  // Robe / lower drape with subtle pleating
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.36, 0.94, 16), robeMat);
   skirt.position.y = 0.48;
   g.add(skirt);
 
-  // Torso
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.64, 0.36), robeMat);
+  // Shoes peeking beneath robe
+  [-0.1, 0.1].forEach((sx) => {
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.22), mats.woodDark);
+    shoe.position.set(sx, 0.04, 0.06);
+    g.add(shoe);
+  });
+
+  // Tapered anatomically proportioned torso
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.22, 0.58, 16), robeMat);
+  torso.scale.set(1.06, 1, 0.7);
   torso.position.y = 1.2;
   g.add(torso);
 
-  // Waist sash / shawl
-  const sash = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.18, 0.4), accentMat);
+  // Shoulder caps
+  [-0.27, 0.27].forEach((sx) => {
+    const sh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), robeMat);
+    sh.position.set(sx, 1.43, 0);
+    g.add(sh);
+  });
+
+  // Layered waist sash (Patuka)
+  const sash = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.062, 10, 18), accentMat);
+  sash.rotation.x = Math.PI / 2;
+  sash.scale.set(1.06, 0.76, 1);
   sash.position.y = 0.98;
   g.add(sash);
 
-  // Head
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), skinMat);
+  // Neck & sculpted Head
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.14, 12), skinMat);
+  neck.position.y = 1.54;
+  g.add(neck);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.185, 16, 14), skinMat);
+  head.scale.set(0.92, 1.06, 0.96);
   head.position.y = 1.72;
   g.add(head);
 
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.19, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    hairMat,
+  );
+  hair.position.set(0, 1.74, -0.02);
+  g.add(hair);
+
+  // Nose, eyes & ears
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.07, 8), skinMat);
+  nose.rotation.x = Math.PI / 2;
+  nose.position.set(0, 1.71, 0.18);
+  g.add(nose);
+
+  [-0.06, 0.06].forEach((ex) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), eyeMat);
+    eye.position.set(ex, 1.745, 0.165);
+    g.add(eye);
+  });
+  [-0.17, 0.17].forEach((ex) => {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), skinMat);
+    ear.scale.set(0.55, 1.0, 0.8);
+    ear.position.set(ex, 1.72, 0);
+    g.add(ear);
+  });
+
   // Traditional headwear
   if (def.hatType === 'dhaka') {
-    const topi = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.22, 0.18, 12), mats.dhakaTopi);
+    const topi = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.19, 0.16, 14), mats.dhakaTopi);
     topi.position.set(0, 1.9, -0.02);
-    topi.rotation.x = -0.15;
+    topi.rotation.x = -0.14;
     g.add(topi);
   } else if (def.hatType === 'sherpa') {
-    const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.23, 10, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), accentMat);
-    beanie.position.y = 1.76;
+    const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), accentMat);
+    beanie.position.y = 1.77;
     g.add(beanie);
   } else if (def.hatType === 'shawl') {
-    const shawl = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.42), accentMat);
-    shawl.position.y = 1.48;
+    const shawl = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.065, 8, 16), accentMat);
+    shawl.rotation.x = Math.PI / 2;
+    shawl.position.y = 1.47;
     g.add(shawl);
   }
 
-  // Arms folded in welcoming Namaste pose
-  [-0.34, 0.34].forEach((ax) => {
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.42, 4, 8), robeMat);
-    arm.position.set(ax, 1.2, 0.14);
-    arm.rotation.x = -0.8;
-    arm.rotation.z = ax < 0 ? 0.3 : -0.3;
+  // Arms folded in welcoming Namaste pose with visible hands
+  [-0.28, 0.28].forEach((ax) => {
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.36, 6, 10), robeMat);
+    arm.position.set(ax, 1.24, 0.14);
+    arm.rotation.x = -0.82;
+    arm.rotation.z = ax < 0 ? 0.35 : -0.35;
     g.add(arm);
   });
+  const namasteHands = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), skinMat);
+  namasteHands.scale.set(0.65, 1.25, 0.9);
+  namasteHands.position.set(0, 1.29, 0.29);
+  g.add(namasteHands);
 
-  // Gentle overhead lantern beacon indicator
+  // Subtle overhead golden lantern beacon indicator
   const beacon = new THREE.Sprite(
     new THREE.SpriteMaterial({
       map: mats.textures.glowSpriteMap,
       color: 0xffd166,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.48,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     }),
   );
-  beacon.position.y = 2.45;
-  beacon.scale.set(0.85, 0.85, 1);
+  beacon.position.y = 2.48;
+  beacon.scale.set(0.9, 0.9, 1);
   g.add(beacon);
 
   addContactShadow(g, 0.72, mats.textures.contactShadowMap, 0.03);
