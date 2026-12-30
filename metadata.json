@@ -1,0 +1,6 @@
+{
+  "name": "Nepal: Valley of Heritage",
+  "description": "Explore a sunlit 3D open-world Himalayan valley inspired by Nepal's sacred temples, great stupa, terraced fields, lotus gardens, and mountain passes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

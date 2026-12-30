@@ -1,0 +1,121 @@
+import { LANDMARKS, RELICS, type GameSnapshot } from '../game/data';
+
+interface CompassProps {
+  snapshot: GameSnapshot;
+}
+
+/**
+ * Compact inline SVG Valley Compass showing player facing, landmark markers,
+ * uncollected golden butter lamps, and cardinal directions.
+ * Uses solid/rgba backing (no backdrop-filter over WebGL).
+ */
+export function Compass({ snapshot }: CompassProps) {
+  const size = 118;
+  const cx = size / 2;
+  const cy = size / 2;
+  const mapRadius = 78; // world meters shown around player
+  const rInner = 46;
+
+  const project = (wx: number, wz: number) => {
+    const dx = wx - snapshot.playerX;
+    const dz = wz - snapshot.playerZ;
+    const dist = Math.hypot(dx, dz);
+    const scale = Math.min(dist, mapRadius) / mapRadius;
+    const ang = Math.atan2(dx, dz);
+    return {
+      x: cx + Math.sin(ang) * scale * rInner,
+      y: cy + Math.cos(ang) * scale * rInner,
+      clamped: dist > mapRadius,
+    };
+  };
+
+  // Player heading arrow rotates to match player movement direction on XZ plane
+  const headingDeg = (-snapshot.playerHeading * 180) / Math.PI + 180;
+
+  return (
+    <div
+      className="flex flex-col items-end gap-1.5 pointer-events-none"
+      aria-label="Valley compass map"
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        className="block"
+      >
+        {/* Outer lacquered brass ring */}
+        <circle
+          cx={cx}
+          cy={cy}
+          r={56}
+          fill="rgba(21, 18, 15, 0.8)"
+          stroke="rgba(217, 155, 38, 0.55)"
+          strokeWidth="1.5"
+        />
+        <circle
+          cx={cx}
+          cy={cy}
+          r={48}
+          fill="none"
+          stroke="rgba(244, 237, 225, 0.12)"
+          strokeWidth="1"
+        />
+        {/* Faint crosshairs */}
+        <line x1={cx} y1={14} x2={cx} y2={size - 14} stroke="rgba(244,237,225,0.08)" strokeWidth="1" />
+        <line x1={14} y1={cy} x2={size - 14} y2={cy} stroke="rgba(244,237,225,0.08)" strokeWidth="1" />
+
+        {/* Cardinal Labels */}
+        <text x={cx} y={13} textAnchor="middle" fill="#f2be49" fontSize="9" fontWeight="700" fontFamily="Cinzel, serif">
+          N
+        </text>
+        <text x={cx} y={size - 5} textAnchor="middle" fill="rgba(244,237,225,0.55)" fontSize="8" fontFamily="Plus Jakarta Sans, sans-serif">
+          S
+        </text>
+        <text x={size - 7} y={cy + 3} textAnchor="middle" fill="rgba(244,237,225,0.55)" fontSize="8" fontFamily="Plus Jakarta Sans, sans-serif">
+          E
+        </text>
+        <text x={7} y={cy + 3} textAnchor="middle" fill="rgba(244,237,225,0.55)" fontSize="8" fontFamily="Plus Jakarta Sans, sans-serif">
+          W
+        </text>
+
+        {/* Uncollected Relic butter lamps */}
+        {RELICS.map((r) => {
+          if (snapshot.collectedRelics.includes(r.id)) return null;
+          const pt = project(r.x, r.z);
+          if (pt.clamped) return null;
+          return <circle key={r.id} cx={pt.x} cy={pt.y} r={2} fill="#f2be49" opacity="0.82" />;
+        })}
+
+        {/* Heritage Landmarks (diamond markers: crimson=undiscovered, bright gold=discovered) */}
+        {LANDMARKS.map((lm) => {
+          const found = snapshot.discoveredLandmarks.includes(lm.id);
+          const pt = project(lm.x, lm.z);
+          return (
+            <g key={lm.id} transform={`translate(${pt.x}, ${pt.y}) rotate(45)`}>
+              <rect
+                x={-3.2}
+                y={-3.2}
+                width={6.4}
+                height={6.4}
+                fill={found ? '#f2be49' : '#c92a35'}
+                stroke="#15120f"
+                strokeWidth="1"
+              />
+            </g>
+          );
+        })}
+
+        {/* Player heading chevron */}
+        <g transform={`translate(${cx}, ${cy}) rotate(${headingDeg})`}>
+          <polygon points="0,-7 4.5,5 0,2.5 -4.5,5" fill="#f4ede1" stroke="#15120f" strokeWidth="1" />
+        </g>
+      </svg>
+
+      <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-[#f4ede1]/80 tracking-tight pr-1">
+        <span>{snapshot.elevationMeters.toLocaleString()} m</span>
+        <span aria-hidden="true">·</span>
+        <span>{snapshot.score.toLocaleString()} pts</span>
+      </div>
+    </div>
+  );
+}
